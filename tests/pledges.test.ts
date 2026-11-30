@@ -206,3 +206,14 @@ describe('Signal Keepers lead codes',()=>{
   });
 });
 
+describe('social src patterns (fb/tg/wa/rd)',()=>{
+  it('counts fb-, tg-, wa-, rd- codes separately with the same rules as lead-',async()=>{
+    const codes=['fb-en','TG-TR','wa-de','rd-kids-club','fb-','ig-xx','x-fb-en','tg-türk','rd-abcdefghijklmnopqrstuvwxyz1','rd-abcdefghijklmnopqrstuvwxyz12'];
+    for(const [index,src] of codes.entries())expect((await pledge({lang:'en',src},{ip:`10.8.0.${index}`})).status).toBe(200);
+    expect((await readBreakdown(store.db)).src).toEqual({'fb-en':1,'tg-tr':1,'wa-de':1,'rd-kids-club':1,'rd-abcdefghijklmnopqrstuvwxyz1':1,other:5});
+    expect('rd-abcdefghijklmnopqrstuvwxyz1').toHaveLength(30);
+    const text=await (await handlePledgeApi(new Request('https://staging.example/api/pledges'),env) as Response).text();
+    expect(text).not.toMatch(/fb-|tg-|wa-|rd-|src/);
+  });
+});
+

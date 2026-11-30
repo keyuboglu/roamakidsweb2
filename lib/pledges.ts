@@ -35,8 +35,15 @@ NZ OM PA PE PF PG PH PK PL PM PN PR PS PT PW PY QA RE RO RS RU RW SA SB SC SD SE
 SN SO SR SS ST SV SX SY SZ TC TD TF TG TH TJ TK TL TM TN TO TR TT TV TW TZ UA UG UM US UY UZ VA VC
 VE VG VI VN VU WF WS YE YT ZA ZM ZW`.split(/\s+/));
 
-export const LEAD_SOURCE=/^lead-[a-z0-9-]+$/;
-export const LEAD_SOURCE_MAX=30;
+/**
+ * Accepted src rules, all in one place: the fixed list (PLEDGE_SOURCES) plus these patterns. Every pattern value is
+ * lowercased first and limited to SOURCE_PATTERN_MAX characters; each matching value is its own per-src bucket.
+ * - lead-<code>: Signal Keepers (community leaders' invite links, Kerem 30 Nov)
+ * - fb-/tg-/wa-/rd-<code>: Facebook, Telegram, WhatsApp, Reddit posts (Kerem 30 Nov), e.g. fb-en, tg-tr
+ * Anything else becomes "other". Per-src counts are never in the public GET.
+ */
+export const SOURCE_PATTERNS:readonly RegExp[]=Object.freeze([/^lead-[a-z0-9-]+$/,/^(fb|tg|wa|rd)-[a-z0-9-]+$/]);
+export const SOURCE_PATTERN_MAX=30;
 export const PLEDGE_RATE_LIMIT_PER_DAY=10;
 export const PLEDGE_RATE_TTL_MS=24*60*60*1000;
 export const TURNSTILE_VERIFY_URL='https://challenges.cloudflare.com/turnstile/v0/siteverify';
@@ -71,8 +78,7 @@ export function normalizeSource(value:unknown):string {
   if(typeof value!=='string')return 'other';
   const src=value.trim().toLowerCase();
   if(PLEDGE_SOURCES.includes(src))return src;
-  // Signal Keepers (community leaders' invite links, Kerem 30 Nov): each lead-<code> is counted on its own.
-  return LEAD_SOURCE.test(src)&&src.length<=LEAD_SOURCE_MAX?src:'other';
+  return src.length<=SOURCE_PATTERN_MAX&&SOURCE_PATTERNS.some((pattern)=>pattern.test(src))?src:'other';
 }
 
 export function normalizeCountry(value:unknown):string|null {
