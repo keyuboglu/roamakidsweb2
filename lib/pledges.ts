@@ -40,9 +40,10 @@ VE VG VI VN VU WF WS YE YT ZA ZM ZW`.split(/\s+/));
  * lowercased first and limited to SOURCE_PATTERN_MAX characters; each matching value is its own per-src bucket.
  * - lead-<code>: Signal Keepers (community leaders' invite links, Kerem 30 Nov)
  * - fb-/tg-/wa-/rd-<code>: Facebook, Telegram, WhatsApp, Reddit posts (Kerem 30 Nov), e.g. fb-en, tg-tr
+ * - ad-<code>: paid ads (Kerem 30 Nov), e.g. ad-meta-tr, ad-tiktok-en
  * Anything else becomes "other". Per-src counts are never in the public GET.
  */
-export const SOURCE_PATTERNS:readonly RegExp[]=Object.freeze([/^lead-[a-z0-9-]+$/,/^(fb|tg|wa|rd)-[a-z0-9-]+$/]);
+export const SOURCE_PATTERNS:readonly RegExp[]=Object.freeze([/^lead-[a-z0-9-]+$/,/^(fb|tg|wa|rd)-[a-z0-9-]+$/,/^ad-[a-z0-9-]+$/]);
 export const SOURCE_PATTERN_MAX=30;
 export const PLEDGE_RATE_LIMIT_PER_DAY=10;
 export const PLEDGE_RATE_TTL_MS=24*60*60*1000;
@@ -190,8 +191,8 @@ export function originAllowed(origin:string|null,configured?:string):boolean {
   });
 }
 
-const json=(body:unknown,status:number,headers:Record<string,string>)=>new Response(JSON.stringify(body),{status,headers:{'Content-Type':'application/json; charset=utf-8',...headers}});
-const PUBLIC_READ={'Access-Control-Allow-Origin':'*','Access-Control-Allow-Methods':'GET','Referrer-Policy':'no-referrer'};
+export const json=(body:unknown,status:number,headers:Record<string,string>)=>new Response(JSON.stringify(body),{status,headers:{'Content-Type':'application/json; charset=utf-8',...headers}});
+export const PUBLIC_READ={'Access-Control-Allow-Origin':'*','Access-Control-Allow-Methods':'GET','Referrer-Policy':'no-referrer'};
 
 export interface PledgeDeps {now?:()=>Date;fetcher?:typeof fetch}
 

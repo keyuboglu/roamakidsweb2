@@ -217,3 +217,13 @@ describe('social src patterns (fb/tg/wa/rd)',()=>{
   });
 });
 
+describe('ad- src pattern',()=>{
+  it('counts ad-<code> separately, same rules; never public',async()=>{
+    const codes=['ad-meta-tr','AD-TikTok-EN','ad-','ad_meta','ad-abcdefghijklmnopqrstuvwxyz1','ad-abcdefghijklmnopqrstuvwxyz12','xad-meta'];
+    for(const [index,src] of codes.entries())expect((await pledge({lang:'en',src},{ip:`10.6.0.${index}`})).status).toBe(200);
+    expect((await readBreakdown(store.db)).src).toEqual({'ad-meta-tr':1,'ad-tiktok-en':1,'ad-abcdefghijklmnopqrstuvwxyz1':1,other:4});
+    const text=await (await handlePledgeApi(new Request('https://staging.example/api/pledges'),env) as Response).text();
+    expect(text).not.toMatch(/ad-|src/);
+  });
+});
+
