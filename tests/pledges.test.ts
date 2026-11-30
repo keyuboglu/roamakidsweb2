@@ -9,7 +9,7 @@ import {
 /** Wraps node:sqlite in the small D1 surface the worker uses, so the real schema and SQL are exercised. */
 function sqliteD1():{db:D1Like;raw:DatabaseSync} {
   const raw=new DatabaseSync(':memory:');
-  raw.exec(readFileSync(new URL('../d1/pledges/0001_init.sql',import.meta.url),'utf8'));
+  for(const file of ['0001_init.sql','0003_daily.sql'])raw.exec(readFileSync(new URL(`../d1/pledges/${file}`,import.meta.url),'utf8'));
   const statement=(sql:string,values:unknown[]=[]):D1StatementLike=>({
     bind:(...next:unknown[])=>statement(sql,next),
     first:async<T>()=>(raw.prepare(sql).get(...values as never[]) as T)??null,
@@ -53,10 +53,11 @@ describe('pledge storage is aggregate-only',()=>{
     expect(await readBreakdown(store.db)).toEqual({
       total:{all:3},country:{TR:1,BR:1,none:1},lang:{tr:1,pt:1,en:1},src:{chain:1,'pledge-share':1,other:1},
     });
-    const dump=JSON.stringify(['pledge_counts','pledge_meta','pledge_rate'].map((table)=>store.raw.prepare(`SELECT * FROM ${table}`).all()));
+    const dump=JSON.stringify(['pledge_counts','pledge_daily','pledge_meta','pledge_rate'].map((table)=>store.raw.prepare(`SELECT * FROM ${table}`).all()));
     for(const secret of ['203.0.113.9','198.51.100.7','192.0.2.1','XXXX.DUMMY.TOKEN','free text','Hello'])expect(dump).not.toContain(secret);
     const tables=store.raw.prepare("SELECT name FROM sqlite_master WHERE type='table' ORDER BY name").all().map((row)=>(row as {name:string}).name);
-    expect(tables).toEqual(['pledge_counts','pledge_meta','pledge_rate']);
+    // + pledge_daily (30 Nov daily report: UTC day x source x country counts only).
+    expect(tables).toEqual(['pledge_counts','pledge_daily','pledge_meta','pledge_rate']);
   });
 
   it('accepts chain, pledge-share and ics from day one and counts each separately; unknown sources become "other"',async()=>{
@@ -227,3 +228,44 @@ describe('ad- src pattern',()=>{
   });
 });
 
+
+describe('no load-test bypass ships',()=>{
+  it('the pledge rate limit cannot be raised by an env var (load-test override must stay outside the repo)',()=>{
+    const source=readFileSync(new URL('../lib/pledges.ts',import.meta.url),'utf8');
+    expect(source).not.toMatch(/LOADTEST/i);
+  });
+});
+
+describe('load test fixes (30 Nov)',()=>{
+  it('a recorded pledge is a 200 even when reading the totals fails, so a retry never double-counts',async()=>{
+    const real=store.db;
+    env.PLEDGES_DB={...real,prepare:(sql:string)=>{
+      if(/FROM pledge_counts WHERE dimension = 'total'/.test(sql))throw new Error('D1 overloaded');
+      return real.prepare(sql);
+    }} as D1Like;
+    const response=await pledge({lang:'en',country:'TR',src:'ad-meta-tr'});
+    expect(response.status).toBe(200);
+    expect(await response.json()).toEqual({ok:true,total:null,countries:null,updated:null});
+    env.PLEDGES_DB=real;
+    expect(store.raw.prepare("SELECT count FROM pledge_counts WHERE dimension='total'").get()).toEqual({count:1});
+  });
+
+  it('a failure before the pledge is recorded is still a 503 and counts nothing',async()=>{
+    const real=store.db;
+    env.PLEDGES_DB={...real,batch:async()=>{throw new Error('D1 overloaded');}} as D1Like;
+    expect((await pledge({lang:'en'})).status).toBe(503);
+    env.PLEDGES_DB=real;
+    expect(store.raw.prepare("SELECT COUNT(*) AS n FROM pledge_counts").get()).toEqual({n:0});
+  });
+
+  it('an expired rate-limit row no longer blocks the network',async()=>{
+    for(let i=0;i<PLEDGE_RATE_LIMIT_PER_DAY;i++)expect((await pledge({lang:'en'})).status).toBe(200);
+    expect((await pledge({lang:'en'})).status).toBe(429);
+    // 24 h + 1 min later (same daily salt bucket irrelevant: the row itself has expired) the network may pledge again.
+    const rows=store.raw.prepare('SELECT key FROM pledge_rate').all() as {key:string}[];
+    store.raw.prepare('UPDATE pledge_rate SET expires_at = ?').run(now().getTime()-1);
+    expect(rows.length).toBe(1);
+    expect((await pledge({lang:'en'})).status).toBe(200);
+    expect(store.raw.prepare('SELECT count FROM pledge_rate').get()).toEqual({count:1});
+  });
+});

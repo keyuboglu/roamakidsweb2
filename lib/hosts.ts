@@ -12,7 +12,7 @@
  * - Contact emails are deleted on 31 January 2027 (Kerem, 30 Nov 2026): the daily cron and every host request after
  *   that date set contact_email to NULL (purgeHostEmails).
  */
-import {PLEDGE_COUNTRIES,PLEDGE_LANGS,PUBLIC_READ,dailyNetworkKey,hitRateLimit,json,originAllowed,readBreakdown,verifyTurnstile,type D1Like,type PledgeEnv} from './pledges';
+import {PLEDGE_COUNTRIES,PLEDGE_LANGS,PUBLIC_READ,dailyNetworkKey,hitRateLimit,json,originAllowed,readBreakdown,readDaily,dailyCsv,verifyTurnstile,type D1Like,type PledgeEnv} from './pledges';
 
 export const HOST_TYPES=['school','library','municipality','club','other'] as const;
 export const HOSTS_MIN_PUBLIC=10;
@@ -92,7 +92,7 @@ export interface HostDeps {now?:()=>Date;fetcher?:typeof fetch;id?:()=>string}
 export async function handleHostsApi(request:Request,env:HostEnv,deps:HostDeps={}):Promise<Response|null> {
   const url=new URL(request.url);
   const path=url.pathname.replace(/\/+$/,'');
-  if(!['/api/hosts','/api/admin/hosts','/api/admin/pledges'].includes(path))return null;
+  if(!['/api/hosts','/api/admin/hosts','/api/admin/pledges','/api/admin/pledges/daily'].includes(path))return null;
   const now=deps.now?deps.now():new Date();
   const db=env.PLEDGES_DB;
 
@@ -102,6 +102,12 @@ export async function handleHostsApi(request:Request,env:HostEnv,deps:HostDeps={
     if(!db)return json({error:'unavailable'},503,headers);
     await purgeHostEmails(db,now);
     if(path==='/api/admin/pledges'&&request.method==='GET')return json(await readBreakdown(db),200,headers);
+    // Daily "pledges per source" report (UTC day x src x country, counts only). ?from=&to=YYYY-MM-DD, ?prefix=ad-|lead-, ?format=csv
+    if(path==='/api/admin/pledges/daily'&&request.method==='GET') {
+      const rows=await readDaily(db,{from:url.searchParams.get('from'),to:url.searchParams.get('to'),prefix:url.searchParams.get('prefix')});
+      if(url.searchParams.get('format')==='csv')return new Response(dailyCsv(rows),{status:200,headers:{...headers,'Content-Type':'text/csv; charset=utf-8'}});
+      return json({rows},200,headers);
+    }
     if(path==='/api/admin/hosts'&&request.method==='GET') {
       const status=url.searchParams.get('status')||'pending';
       if(!['pending','approved','rejected'].includes(status))return json({error:'invalid_status'},400,headers);

@@ -150,6 +150,9 @@ export async function recordPledge(db:D1Like,input:Pick<PledgeInput,'country'|'l
     db.prepare(upsert).bind('country',input.country),
     db.prepare(upsert).bind('lang',input.lang),
     db.prepare(upsert).bind('src',input.src),
+    // Daily report (admin only): UTC day x source x country, counts only.
+    db.prepare('INSERT INTO pledge_daily (day, src, country, count) VALUES (?, ?, ?, 1) ON CONFLICT(day, src, country) DO UPDATE SET count = count + 1')
+      .bind(now.toISOString().slice(0,10),input.src,input.country),
     db.prepare('INSERT INTO pledge_meta (id, updated) VALUES (1, ?) ON CONFLICT(id) DO UPDATE SET updated = excluded.updated').bind(now.toISOString()),
   ]);
 }
@@ -170,6 +173,21 @@ export async function readTotals(db:D1Like):Promise<PledgeTotals> {
  *   npx wrangler d1 execute roama-signal-quest-staging-pledges --env staging --remote \
  *     --command "SELECT bucket, count FROM pledge_counts WHERE dimension = 'src' AND bucket LIKE 'lead-%' ORDER BY count DESC"
  */
+export interface DailyRow {day:string;src:string;country:string;count:number}
+const DAY=/^\d{4}-\d{2}-\d{2}$/;
+/** Admin-only daily report rows (UTC day x source x country). `prefix` narrows to e.g. "ad-" or "lead-". */
+export async function readDaily(db:D1Like,opts:{from?:string|null;to?:string|null;prefix?:string|null}={}):Promise<DailyRow[]> {
+  const from=opts.from&&DAY.test(opts.from)?opts.from:'0000-00-00';
+  const to=opts.to&&DAY.test(opts.to)?opts.to:'9999-99-99';
+  const prefix=opts.prefix&&/^[a-z0-9-]{1,30}$/.test(opts.prefix)?opts.prefix:'';
+  const {results}=await db.prepare('SELECT day, src, country, count FROM pledge_daily WHERE day >= ? AND day <= ? AND src LIKE ? ORDER BY day, src, country')
+    .bind(from,to,`${prefix}%`).all<DailyRow>();
+  return results.map((row)=>({day:row.day,src:row.src,country:row.country,count:Number(row.count)}));
+}
+export function dailyCsv(rows:DailyRow[]):string {
+  return ['day,src,country,count',...rows.map((row)=>`${row.day},${row.src},${row.country},${row.count}`)].join('\n')+'\n';
+}
+
 export async function readBreakdown(db:D1Like):Promise<Record<string,Record<string,number>>> {
   const {results}=await db.prepare('SELECT dimension, bucket, count FROM pledge_counts ORDER BY dimension, bucket').all<{dimension:string;bucket:string;count:number}>();
   const out:Record<string,Record<string,number>>={};
@@ -208,7 +226,12 @@ export async function handlePledgeApi(request:Request,env:PledgeEnv,deps:PledgeD
     if(request.method!=='GET'&&request.method!=='HEAD')return json({error:'method_not_allowed'},405,{...PUBLIC_READ,Allow:'GET'});
     if(!env.PLEDGES_DB)return json({total:null,countries:null,updated:null,error:'unavailable'},503,{...PUBLIC_READ,'Cache-Control':'no-store'});
     try {
-      return json(await readTotals(env.PLEDGES_DB),200,{...PUBLIC_READ,'Cache-Control':'public, max-age=30'});
+      // Load test 30 Nov: serve GETs from the Cloudflare edge cache for 30 s to keep D1 reads low at 18:00 peaks.
+      const cache=request.method==='GET'?(globalThis as {caches?:{default?:Cache}}).caches?.default:undefined;
+      if(cache){const hit=await cache.match(request);if(hit)return hit;}
+      const response=json(await readTotals(env.PLEDGES_DB),200,{...PUBLIC_READ,'Cache-Control':'public, max-age=30'});
+      if(cache)await cache.put(request,response.clone());
+      return response;
     } catch(error) {
       console.error('Pledge totals unavailable:',error instanceof Error?error.message:'unknown');
       return json({total:null,countries:null,updated:null,error:'unavailable'},503,{...PUBLIC_READ,'Cache-Control':'no-store'});
@@ -251,9 +274,15 @@ export async function handlePledgeApi(request:Request,env:PledgeEnv,deps:PledgeD
     const expected=(env.TURNSTILE_EXPECTED_HOSTNAMES||'').split(',').map((host)=>host.trim()).filter(Boolean);
     if(!check.success||(expected.length&&!expected.includes(check.hostname||'')))return json({error:'verification_failed'},403,cors);
     await recordPledge(env.PLEDGES_DB,parsed.value,now);
-    return json({ok:true,...await readTotals(env.PLEDGES_DB)},200,cors);
   } catch(error) {
     console.error('Pledge failed:',error instanceof Error?error.message:'unknown');
     return json({error:'unavailable'},503,cors);
   }
+  // Load test 30 Nov: once the pledge is recorded it is a success, even if reading the totals fails under load
+  // (a 503 here made the site show "failed", the family retried and was counted twice).
+  let totals:PledgeTotals|{total:null;countries:null;updated:null}={total:null,countries:null,updated:null};
+  try {totals=await readTotals(env.PLEDGES_DB);} catch(error) {
+    console.error('Pledge totals unavailable after a recorded pledge:',error instanceof Error?error.message:'unknown');
+  }
+  return json({ok:true,...totals},200,cors);
 }
