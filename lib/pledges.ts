@@ -1,0 +1,243 @@
+/**
+ * The Great Signal "We're in" pledges (roama.tech/great-signal, brief 29 Nov 2026).
+ *
+ * Privacy model (no child data, no cookies, no raw IP):
+ * - Only aggregate counters are stored: total, per country, per page language and per source code.
+ *   No pledge row, no timestamp per pledge, no free text. The country is optional ("none" = prefer not to say).
+ * - Pledges are a separate number from the verified-star count (/api/verified-stars). They are never added together.
+ * - Abuse protection: Cloudflare Turnstile (invisible) plus a rate limit on a daily-salted HMAC of the network address.
+ *   The salt is derived from PLEDGE_HASH_SECRET and the UTC day; the raw address is never stored or logged, and every
+ *   rate-limit row is deleted 24 hours after it was created.
+ * - The browser keeps a localStorage flag so the same device does not press twice. The worker sets no cookie.
+ *
+ * Storage is a dedicated D1 database (binding PLEDGES_DB), schema in d1/pledges/0001_init.sql.
+ */
+
+export const PLEDGE_LANGS=['en','tr','es','pt','de','fr'] as const;
+export type PledgeLang=typeof PLEDGE_LANGS[number];
+
+const SOCIAL_LANGS=['en','tr','es','pt','de','fr'];
+/** Closed source vocabulary. Missing src = "direct"; anything else that is not listed = "other". Free text is never stored. */
+export const PLEDGE_SOURCES:readonly string[]=Object.freeze([
+  'direct','other','chain','pledge-share','ics','press','gs-live','home-band',
+  ...SOCIAL_LANGS.map((lang)=>`tiktok-${lang}`),
+  ...SOCIAL_LANGS.map((lang)=>`ig-${lang}`),
+  ...SOCIAL_LANGS.map((lang)=>`wa-${lang}`),
+]);
+
+/** ISO 3166-1 alpha-2, same 249 codes as roama.tech's country list. "none" = prefer not to say. */
+export const PLEDGE_COUNTRIES:ReadonlySet<string>=new Set(`AD AE AF AG AI AL AM AO AQ AR AS AT AU AW AX AZ BA BB BD BE BF BG BH BI BJ BL BM BN BO BQ BR BS BT BV
+BW BY BZ CA CC CD CF CG CH CI CK CL CM CN CO CR CU CV CW CX CY CZ DE DJ DK DM DO DZ EC EE EG EH ER ES
+ET FI FJ FK FM FO FR GA GB GD GE GF GG GH GI GL GM GN GP GQ GR GS GT GU GW GY HK HM HN HR HT HU ID IE
+IL IM IN IO IQ IR IS IT JE JM JO JP KE KG KH KI KM KN KP KR KW KY KZ LA LB LC LI LK LR LS LT LU LV LY
+MA MC MD ME MF MG MH MK ML MM MN MO MP MQ MR MS MT MU MV MW MX MY MZ NA NC NE NF NG NI NL NO NP NR NU
+NZ OM PA PE PF PG PH PK PL PM PN PR PS PT PW PY QA RE RO RS RU RW SA SB SC SD SE SG SH SI SJ SK SL SM
+SN SO SR SS ST SV SX SY SZ TC TD TF TG TH TJ TK TL TM TN TO TR TT TV TW TZ UA UG UM US UY UZ VA VC
+VE VG VI VN VU WF WS YE YT ZA ZM ZW`.split(/\s+/));
+
+export const PLEDGE_RATE_LIMIT_PER_DAY=10;
+export const PLEDGE_RATE_TTL_MS=24*60*60*1000;
+export const TURNSTILE_VERIFY_URL='https://challenges.cloudflare.com/turnstile/v0/siteverify';
+const DEFAULT_ALLOWED_ORIGINS=['https://roama.tech','https://www.roama.tech'];
+
+/** Minimal D1 surface used here (lets tests run the real SQL on node:sqlite). */
+export interface D1Like {
+  prepare(sql:string):D1StatementLike;
+  batch(statements:D1StatementLike[]):Promise<unknown[]>;
+}
+export interface D1StatementLike {
+  bind(...values:unknown[]):D1StatementLike;
+  first<T=Record<string,unknown>>():Promise<T|null>;
+  all<T=Record<string,unknown>>():Promise<{results:T[]}>;
+  run():Promise<unknown>;
+}
+
+export interface PledgeEnv {
+  PLEDGES_DB?:D1Like;
+  PLEDGE_HASH_SECRET?:string;
+  TURNSTILE_SECRET_KEY?:string;
+  /** Comma-separated exact origins; an entry may start with "https://*." to allow subdomains of one host. */
+  PLEDGE_ALLOWED_ORIGINS?:string;
+  /** Optional comma-separated hostnames Turnstile must report (unset on staging, where test keys report example.com). */
+  TURNSTILE_EXPECTED_HOSTNAMES?:string;
+}
+
+export interface PledgeInput {country:string;lang:PledgeLang;src:string;token:string}
+
+export function normalizeSource(value:unknown):string {
+  if(value===undefined||value===null||value==='')return 'direct';
+  if(typeof value!=='string')return 'other';
+  const src=value.trim().toLowerCase();
+  return PLEDGE_SOURCES.includes(src)?src:'other';
+}
+
+export function normalizeCountry(value:unknown):string|null {
+  if(value===undefined||value===null||value===''||value==='none')return 'none';
+  if(typeof value!=='string')return null;
+  const code=value.trim().toUpperCase();
+  return PLEDGE_COUNTRIES.has(code)?code:null;
+}
+
+/** Validates the JSON body. Returns an error code instead of throwing. */
+export function parsePledgeBody(body:unknown):{ok:true;value:PledgeInput}|{ok:false;error:string} {
+  if(!body||typeof body!=='object'||Array.isArray(body))return {ok:false,error:'invalid_body'};
+  const record=body as Record<string,unknown>;
+  const allowed=new Set(['country','lang','src','token']);
+  if(Object.keys(record).some((key)=>!allowed.has(key)))return {ok:false,error:'unexpected_field'};
+  if(typeof record.lang!=='string'||!(PLEDGE_LANGS as readonly string[]).includes(record.lang))return {ok:false,error:'invalid_lang'};
+  const country=normalizeCountry(record.country);
+  if(country===null)return {ok:false,error:'invalid_country'};
+  if(typeof record.token!=='string'||record.token.length<1||record.token.length>2048)return {ok:false,error:'missing_token'};
+  return {ok:true,value:{country,lang:record.lang as PledgeLang,src:normalizeSource(record.src),token:record.token}};
+}
+
+const encoder=new TextEncoder();
+const hex=(buffer:ArrayBuffer)=>[...new Uint8Array(buffer)].map((byte)=>byte.toString(16).padStart(2,'0')).join('');
+async function hmac(key:string|ArrayBuffer,message:string):Promise<ArrayBuffer> {
+  const raw=typeof key==='string'?encoder.encode(key):new Uint8Array(key);
+  const cryptoKey=await crypto.subtle.importKey('raw',raw,{name:'HMAC',hash:'SHA-256'},false,['sign']);
+  return crypto.subtle.sign('HMAC',cryptoKey,encoder.encode(message));
+}
+
+/** Daily salt = HMAC(secret, "pledge-salt:" + UTC day); key = HMAC(salt, address). The salt itself is never stored. */
+export async function dailyNetworkKey(secret:string,address:string,now:Date):Promise<string> {
+  if(!secret||secret.length<32)throw new Error('PLEDGE_HASH_SECRET must contain at least 32 characters.');
+  const day=now.toISOString().slice(0,10);
+  const salt=await hmac(secret,`pledge-salt:${day}`);
+  return hex(await hmac(salt,address));
+}
+
+export interface TurnstileResult {success:boolean;hostname?:string;errorCodes:string[]}
+export async function verifyTurnstile(token:string,secret:string,fetcher:typeof fetch=fetch):Promise<TurnstileResult> {
+  const form=new FormData();
+  form.append('secret',secret);
+  form.append('response',token);
+  // The visitor's address is deliberately not sent (remoteip is optional).
+  try {
+    const response=await fetcher(TURNSTILE_VERIFY_URL,{method:'POST',body:form});
+    if(!response.ok)return {success:false,errorCodes:[`http_${response.status}`]};
+    const data=await response.json() as {success?:boolean;hostname?:string;'error-codes'?:string[]};
+    return {success:data.success===true,hostname:data.hostname,errorCodes:Array.isArray(data['error-codes'])?data['error-codes']:[]};
+  } catch {
+    return {success:false,errorCodes:['network_error']};
+  }
+}
+
+/** Counts one attempt for this key inside its 24 h row; deletes every row older than 24 h first. */
+export async function hitRateLimit(db:D1Like,key:string,now:Date,limit=PLEDGE_RATE_LIMIT_PER_DAY):Promise<boolean> {
+  const nowMs=now.getTime();
+  await db.prepare('DELETE FROM pledge_rate WHERE expires_at <= ?').bind(nowMs).run();
+  const row=await db.prepare('INSERT INTO pledge_rate (key, count, expires_at) VALUES (?, 1, ?) ON CONFLICT(key) DO UPDATE SET count = count + 1 RETURNING count')
+    .bind(key,nowMs+PLEDGE_RATE_TTL_MS).first<{count:number}>();
+  return Number(row?.count||0)<=limit;
+}
+
+export async function recordPledge(db:D1Like,input:Pick<PledgeInput,'country'|'lang'|'src'>,now:Date):Promise<void> {
+  const upsert='INSERT INTO pledge_counts (dimension, bucket, count) VALUES (?, ?, 1) ON CONFLICT(dimension, bucket) DO UPDATE SET count = count + 1';
+  await db.batch([
+    db.prepare(upsert).bind('total','all'),
+    db.prepare(upsert).bind('country',input.country),
+    db.prepare(upsert).bind('lang',input.lang),
+    db.prepare(upsert).bind('src',input.src),
+    db.prepare('INSERT INTO pledge_meta (id, updated) VALUES (1, ?) ON CONFLICT(id) DO UPDATE SET updated = excluded.updated').bind(now.toISOString()),
+  ]);
+}
+
+export interface PledgeTotals {total:number;countries:number;updated:string|null}
+export async function readTotals(db:D1Like):Promise<PledgeTotals> {
+  const [total,countries,meta]=await Promise.all([
+    db.prepare("SELECT count FROM pledge_counts WHERE dimension = 'total' AND bucket = 'all'").first<{count:number}>(),
+    db.prepare("SELECT COUNT(*) AS n FROM pledge_counts WHERE dimension = 'country' AND bucket <> 'none' AND count > 0").first<{n:number}>(),
+    db.prepare('SELECT updated FROM pledge_meta WHERE id = 1').first<{updated:string|null}>(),
+  ]);
+  return {total:Number(total?.count||0),countries:Number(countries?.n||0),updated:meta?.updated||null};
+}
+
+/** Full aggregate breakdown (operator use only via `wrangler d1 execute`; not exposed publicly). */
+export async function readBreakdown(db:D1Like):Promise<Record<string,Record<string,number>>> {
+  const {results}=await db.prepare('SELECT dimension, bucket, count FROM pledge_counts ORDER BY dimension, bucket').all<{dimension:string;bucket:string;count:number}>();
+  const out:Record<string,Record<string,number>>={};
+  for(const row of results)(out[row.dimension]||={})[row.bucket]=Number(row.count);
+  return out;
+}
+
+export function originAllowed(origin:string|null,configured?:string):boolean {
+  if(!origin)return false;
+  const entries=(configured?configured.split(','):DEFAULT_ALLOWED_ORIGINS).map((entry)=>entry.trim()).filter(Boolean);
+  let parsed:URL;
+  try {parsed=new URL(origin);} catch {return false;}
+  return entries.some((entry)=>{
+    if(entry.startsWith('https://*.')) {
+      const host=entry.slice('https://*.'.length);
+      return parsed.protocol==='https:'&&parsed.hostname.endsWith(`.${host}`)&&!parsed.port;
+    }
+    return entry===parsed.origin;
+  });
+}
+
+const json=(body:unknown,status:number,headers:Record<string,string>)=>new Response(JSON.stringify(body),{status,headers:{'Content-Type':'application/json; charset=utf-8',...headers}});
+const PUBLIC_READ={'Access-Control-Allow-Origin':'*','Access-Control-Allow-Methods':'GET','Referrer-Policy':'no-referrer'};
+
+export interface PledgeDeps {now?:()=>Date;fetcher?:typeof fetch}
+
+/** Handles /api/pledge, /api/pledges and /api/pledge/country. Returns null for every other path. */
+export async function handlePledgeApi(request:Request,env:PledgeEnv,deps:PledgeDeps={}):Promise<Response|null> {
+  const url=new URL(request.url);
+  const path=url.pathname.replace(/\/+$/,'');
+  if(!['/api/pledge','/api/pledges','/api/pledge/country'].includes(path))return null;
+  const now=deps.now?deps.now():new Date();
+
+  if(path==='/api/pledges') {
+    if(request.method==='OPTIONS')return new Response(null,{status:204,headers:{...PUBLIC_READ,'Access-Control-Max-Age':'86400'}});
+    if(request.method!=='GET'&&request.method!=='HEAD')return json({error:'method_not_allowed'},405,{...PUBLIC_READ,Allow:'GET'});
+    if(!env.PLEDGES_DB)return json({total:null,countries:null,updated:null,error:'unavailable'},503,{...PUBLIC_READ,'Cache-Control':'no-store'});
+    try {
+      return json(await readTotals(env.PLEDGES_DB),200,{...PUBLIC_READ,'Cache-Control':'public, max-age=30'});
+    } catch(error) {
+      console.error('Pledge totals unavailable:',error instanceof Error?error.message:'unknown');
+      return json({total:null,countries:null,updated:null,error:'unavailable'},503,{...PUBLIC_READ,'Cache-Control':'no-store'});
+    }
+  }
+
+  if(path==='/api/pledge/country') {
+    // Only the visitor's own coarse country (Cloudflare edge), to pre-fill the optional field. Nothing is stored.
+    if(request.method==='OPTIONS')return new Response(null,{status:204,headers:{...PUBLIC_READ,'Access-Control-Max-Age':'86400'}});
+    if(request.method!=='GET')return json({error:'method_not_allowed'},405,{...PUBLIC_READ,Allow:'GET'});
+    const cf=(request as Request&{cf?:{country?:unknown}}).cf;
+    const country=typeof cf?.country==='string'&&PLEDGE_COUNTRIES.has(cf.country.toUpperCase())?cf.country.toUpperCase():null;
+    return json({country},200,{...PUBLIC_READ,'Cache-Control':'private, no-store',Vary:'*'});
+  }
+
+  // POST /api/pledge
+  const origin=request.headers.get('Origin');
+  const allowed=originAllowed(origin,env.PLEDGE_ALLOWED_ORIGINS);
+  const cors:Record<string,string>=allowed&&origin?{'Access-Control-Allow-Origin':origin,'Access-Control-Allow-Methods':'POST','Access-Control-Allow-Headers':'Content-Type',Vary:'Origin','Cache-Control':'no-store'}:{'Cache-Control':'no-store',Vary:'Origin'};
+  if(request.method==='OPTIONS')return new Response(null,{status:allowed?204:403,headers:{...cors,'Access-Control-Max-Age':'86400'}});
+  if(request.method!=='POST')return json({error:'method_not_allowed'},405,{...cors,Allow:'POST'});
+  if(!allowed)return json({error:'origin_not_allowed'},403,cors);
+  if(!env.PLEDGES_DB||!env.TURNSTILE_SECRET_KEY||!env.PLEDGE_HASH_SECRET||env.PLEDGE_HASH_SECRET.length<32)return json({error:'unavailable'},503,cors);
+  const length=Number(request.headers.get('Content-Length')||0);
+  if(length>4096)return json({error:'too_large'},413,cors);
+  let body:unknown;
+  try {
+    const text=await request.text();
+    if(text.length>4096)return json({error:'too_large'},413,cors);
+    body=JSON.parse(text);
+  } catch {return json({error:'invalid_json'},400,cors);}
+  const parsed=parsePledgeBody(body);
+  if(!parsed.ok)return json({error:parsed.error},400,cors);
+
+  const address=request.headers.get('CF-Connecting-IP')||'unknown';
+  try {
+    const key=await dailyNetworkKey(env.PLEDGE_HASH_SECRET,address,now);
+    if(!await hitRateLimit(env.PLEDGES_DB,key,now))return json({error:'rate_limited'},429,{...cors,'Retry-After':'3600'});
+    const check=await verifyTurnstile(parsed.value.token,env.TURNSTILE_SECRET_KEY,deps.fetcher);
+    const expected=(env.TURNSTILE_EXPECTED_HOSTNAMES||'').split(',').map((host)=>host.trim()).filter(Boolean);
+    if(!check.success||(expected.length&&!expected.includes(check.hostname||'')))return json({error:'verification_failed'},403,cors);
+    await recordPledge(env.PLEDGES_DB,parsed.value,now);
+    return json({ok:true,...await readTotals(env.PLEDGES_DB)},200,cors);
+  } catch(error) {
+    console.error('Pledge failed:',error instanceof Error?error.message:'unknown');
+    return json({error:'unavailable'},503,cors);
+  }
+}
