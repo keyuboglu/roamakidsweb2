@@ -35,6 +35,8 @@ NZ OM PA PE PF PG PH PK PL PM PN PR PS PT PW PY QA RE RO RS RU RW SA SB SC SD SE
 SN SO SR SS ST SV SX SY SZ TC TD TF TG TH TJ TK TL TM TN TO TR TT TV TW TZ UA UG UM US UY UZ VA VC
 VE VG VI VN VU WF WS YE YT ZA ZM ZW`.split(/\s+/));
 
+export const LEAD_SOURCE=/^lead-[a-z0-9-]+$/;
+export const LEAD_SOURCE_MAX=30;
 export const PLEDGE_RATE_LIMIT_PER_DAY=10;
 export const PLEDGE_RATE_TTL_MS=24*60*60*1000;
 export const TURNSTILE_VERIFY_URL='https://challenges.cloudflare.com/turnstile/v0/siteverify';
@@ -68,7 +70,9 @@ export function normalizeSource(value:unknown):string {
   if(value===undefined||value===null||value==='')return 'direct';
   if(typeof value!=='string')return 'other';
   const src=value.trim().toLowerCase();
-  return PLEDGE_SOURCES.includes(src)?src:'other';
+  if(PLEDGE_SOURCES.includes(src))return src;
+  // Signal Keepers (community leaders' invite links, Kerem 30 Nov): each lead-<code> is counted on its own.
+  return LEAD_SOURCE.test(src)&&src.length<=LEAD_SOURCE_MAX?src:'other';
 }
 
 export function normalizeCountry(value:unknown):string|null {
@@ -153,7 +157,12 @@ export async function readTotals(db:D1Like):Promise<PledgeTotals> {
   return {total:Number(total?.count||0),countries:Number(countries?.n||0),updated:meta?.updated||null};
 }
 
-/** Full aggregate breakdown (operator use only via `wrangler d1 execute`; not exposed publicly). */
+/**
+ * Full aggregate breakdown incl. per-src and per-lead counts. NOT public: GET /api/pledges returns only
+ * {total, countries, updated}. Read it internally with (staging shown; production uses its own database name):
+ *   npx wrangler d1 execute roama-signal-quest-staging-pledges --env staging --remote \
+ *     --command "SELECT bucket, count FROM pledge_counts WHERE dimension = 'src' AND bucket LIKE 'lead-%' ORDER BY count DESC"
+ */
 export async function readBreakdown(db:D1Like):Promise<Record<string,Record<string,number>>> {
   const {results}=await db.prepare('SELECT dimension, bucket, count FROM pledge_counts ORDER BY dimension, bucket').all<{dimension:string;bucket:string;count:number}>();
   const out:Record<string,Record<string,number>>={};

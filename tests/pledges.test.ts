@@ -188,3 +188,21 @@ describe('input validation',()=>{
     expect(await handlePledgeApi(new Request('https://staging.example/api/verified-stars'),env)).toBeNull();
   });
 });
+
+describe('Signal Keepers lead codes',()=>{
+  it('counts each valid lead-<code> separately, lowercased; invalid or too long codes become "other"',async()=>{
+    const codes=['lead-rockclub','LEAD-RockClub','lead-library-42','lead-','lead-rock_club','lead-ünlü','xlead-a','lead-abcdefghijklmnopqrstuvwxy','lead-abcdefghijklmnopqrstuvwxyz'];
+    for(const [index,src] of codes.entries())expect((await pledge({lang:'tr',src},{ip:`10.7.0.${index}`})).status).toBe(200);
+    expect((await readBreakdown(store.db)).src).toEqual({'lead-rockclub':2,'lead-library-42':1,'lead-abcdefghijklmnopqrstuvwxy':1,other:5});
+    expect('lead-abcdefghijklmnopqrstuvwxy').toHaveLength(30);
+    expect(normalizeSource(' lead-x ')).toBe('lead-x');
+  });
+  it('never exposes per-source or lead counts in the public GET',async()=>{
+    await pledge({lang:'en',src:'lead-rockclub'});
+    const response=await handlePledgeApi(new Request('https://staging.example/api/pledges'),env) as Response;
+    const text=await response.text();
+    expect(Object.keys(JSON.parse(text)).sort()).toEqual(['countries','total','updated']);
+    expect(text).not.toMatch(/lead|rockclub|src/);
+  });
+});
+
