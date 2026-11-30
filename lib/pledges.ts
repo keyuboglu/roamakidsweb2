@@ -264,7 +264,7 @@ export async function handlePledgeApi(request:Request,env:PledgeEnv,deps:PledgeD
   const address=request.headers.get('CF-Connecting-IP')||'unknown';
   try {
     const key=await dailyNetworkKey(env.PLEDGE_HASH_SECRET,address,now);
-    if(!await hitRateLimit(env.PLEDGES_DB,key,now,Number((env as {PLEDGE_LOADTEST_RATE_LIMIT?:string}).PLEDGE_LOADTEST_RATE_LIMIT)||PLEDGE_RATE_LIMIT_PER_DAY))return json({error:'rate_limited'},429,{...cors,'Retry-After':'3600'});
+    if(!await hitRateLimit(env.PLEDGES_DB,key,now))return json({error:'rate_limited'},429,{...cors,'Retry-After':'3600'});
     const check=await verifyTurnstile(parsed.value.token,env.TURNSTILE_SECRET_KEY,deps.fetcher);
     const expected=(env.TURNSTILE_EXPECTED_HOSTNAMES||'').split(',').map((host)=>host.trim()).filter(Boolean);
     if(!check.success||(expected.length&&!expected.includes(check.hostname||'')))return json({error:'verification_failed'},403,cors);

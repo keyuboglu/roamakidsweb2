@@ -228,3 +228,10 @@ describe('ad- src pattern',()=>{
   });
 });
 
+
+describe('no load-test bypass ships',()=>{
+  it('the pledge rate limit cannot be raised by an env var (load-test override must stay outside the repo)',()=>{
+    const source=readFileSync(new URL('../lib/pledges.ts',import.meta.url),'utf8');
+    expect(source).not.toMatch(/LOADTEST/i);
+  });
+});
