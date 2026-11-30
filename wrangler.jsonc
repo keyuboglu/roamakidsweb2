@@ -10,7 +10,8 @@
     "CLOUDFLARE_WORKER": "true",
     "RESEND_FROM_EMAIL": "ROAMA Kids · Signal Quest <info@roama.tech>",
     "RESEND_SENDER_DOMAIN_VERIFIED": "true",
-    "STAR_CLAIMS_ENABLED": "true"
+    "STAR_CLAIMS_ENABLED": "true",
+    "TURNSTILE_EXPECTED_HOSTNAMES": "roama.tech,www.roama.tech"
   },
   "routes": [
     {
@@ -30,6 +31,10 @@
       "binding": "WORKER_SELF_REFERENCE",
       "service": "roama-signal-quest"
     }
+  ],
+  // The Great Signal pledges + host registrations (1 Dec 2026): production D1, aggregate counts only.
+  "d1_databases": [
+    { "binding": "PLEDGES_DB", "database_name": "roama-signal-quest-pledges", "database_id": "ed202924-42e1-409d-aa52-40bd132324f7", "migrations_dir": "d1/pledges" }
   ],
   "observability": {
     "enabled": true,
