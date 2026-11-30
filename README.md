@@ -2,6 +2,49 @@
 
 An adult-organized, one-time ROAMA Kids campaign built with Next.js, TypeScript, PostgreSQL, and Prisma. The browser never changes the global total directly: an adult email verification creates at most one unique star inside a database transaction, and the server returns the authoritative verified-adult-email claim count. The counter is not a count of children.
 
+## The Great Signal pledges (staging since 30 Nov 2026)
+
+`lib/pledges.ts`, routed in `cloudflare-worker.mjs` before Next.js (no middleware, no cookies):
+
+- `POST /api/pledge` `{country?, lang, src?, token}` from allowed origins only (`PLEDGE_ALLOWED_ORIGINS`; default
+  `https://roama.tech,https://www.roama.tech`). Turnstile token verified server-side (`TURNSTILE_SECRET_KEY`; the visitor's
+  address is not sent). Rate limit: 10 attempts per network per UTC day, keyed on HMAC(daily salt, address); the salt is
+  derived from `PLEDGE_HASH_SECRET` + date and never stored; rows are deleted 24 h after creation (on every pledge and by the
+  daily cron). Stores **aggregate counters only** (D1 `pledge_counts`: total / country / lang / src). Pledges are a separate
+  number from verified stars and are never added to them.
+- `src` rules live in one place (`PLEDGE_SOURCES` + `SOURCE_PATTERNS`): fixed codes (`direct`, `chain`, `pledge-share`, `ics`,
+  `press`, `gs-live`, `home-band`, `tiktok-<lang>`, `ig-<lang>`, `wa-<lang>`) plus patterns `lead-<code>` (Signal Keepers) and
+  `fb-|tg-|wa-|rd-<code>`, lowercased, `[a-z0-9-]`, ≤ 30 chars. Anything else counts as `other`; free text is never stored.
+- `GET /api/pledges` → `{total, countries, updated}` (CORS `*`, `Cache-Control: public, max-age=30`, no cookies). Per-src and
+  per-lead counts are **not** public. Internal read (Kerem):
+  `npx wrangler d1 execute <pledge-db-name> [--env staging] --remote --command "SELECT dimension, bucket, count FROM pledge_counts ORDER BY dimension, count DESC"`
+- `GET /api/pledge/country` → `{country}` from Cloudflare's `cf.country` for the visitor's own request (pre-fills the optional
+  field on roama.tech; not stored, `no-store`).
+- Staging: `npm run cf:build && npx wrangler deploy --env staging` → `roama-signal-quest-staging` (workers.dev only, no cron,
+  no DATABASE_URL, own D1 `roama-signal-quest-staging-pledges`, Turnstile TEST secret). Schema: `d1/pledges/0001_init.sql`.
+- Production (needs Kerem's approval): create the D1 database, apply the schema, add the `PLEDGES_DB` binding at top level,
+  `wrangler secret put TURNSTILE_SECRET_KEY` and `PLEDGE_HASH_SECRET`, optional `TURNSTILE_EXPECTED_HOSTNAMES`.
+
+### "We're hosting too" (host registration) and the admin key
+
+- `POST /api/hosts` `{name, type, city, country, website?, email, lang, token}`: organisations only. Turnstile, 5 entries per
+  network per day, plain-text validation (length limits, control characters removed, website http/https only). Status `pending`.
+- `GET /api/hosts` → `{total, hosts:[{name, type, city, country}]}` with **approved** entries only, and `{total:null, hosts:[]}`
+  until at least 10 are approved. The contact email and website are never public.
+- Contact emails are used only for one thank-you and are **deleted on 31 January 2027** (Kerem, 30 Nov 2026): the daily cron
+  (`0 3 * * *`) and every host request after that date set `contact_email` to NULL. Pledge aggregates have no personal data and
+  are kept (the results page reads them); pledge rate-limit rows are deleted after 24 h.
+- Admin (secret `ADMIN_KEY`, ≥ 32 chars; without it every admin path is 404). On staging the key is in
+  `~/.config/roama/signal-quest-staging-admin-key` on Kerem's Mac (mode 600, not in any repository):
+
+```sh
+K=$(cat ~/.config/roama/signal-quest-staging-admin-key); W=https://roama-signal-quest-staging.keremeyubogluu.workers.dev
+curl -s -H "X-Admin-Key: $K" "$W/api/admin/hosts?status=pending"                       # list (incl. email for the thank-you)
+curl -s -H "X-Admin-Key: $K" -H 'Content-Type: application/json' -X POST "$W/api/admin/hosts" \
+  -d '{"id":"<id from the list>","status":"approved"}'                                  # or "rejected"
+curl -s -H "X-Admin-Key: $K" "$W/api/admin/pledges"                                     # per-src / per-lead / per-country counts
+```
+
 ## Architecture
 
 - Next.js App Router renders the public campaign and challenge pages.

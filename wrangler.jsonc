@@ -10,7 +10,8 @@
     "CLOUDFLARE_WORKER": "true",
     "RESEND_FROM_EMAIL": "ROAMA Kids · Signal Quest <info@roama.tech>",
     "RESEND_SENDER_DOMAIN_VERIFIED": "true",
-    "STAR_CLAIMS_ENABLED": "true"
+    "STAR_CLAIMS_ENABLED": "true",
+    "TURNSTILE_EXPECTED_HOSTNAMES": "roama.tech,www.roama.tech"
   },
   "routes": [
     {
@@ -31,8 +32,45 @@
       "service": "roama-signal-quest"
     }
   ],
+  // The Great Signal pledges + host registrations (1 Dec 2026): production D1, aggregate counts only.
+  "d1_databases": [
+    { "binding": "PLEDGES_DB", "database_name": "roama-signal-quest-pledges", "database_id": "ed202924-42e1-409d-aa52-40bd132324f7", "migrations_dir": "d1/pledges" }
+  ],
   "observability": {
     "enabled": true,
     "head_sampling_rate": 0.1
+  },
+  // STAGING ONLY (The Great Signal pledges, 1 Dec 2026): `npm run cf:build && npx wrangler deploy --env staging`.
+  // Own name, workers.dev only (no custom domain), no cron, no DATABASE_URL secret (Signal Quest pages that need
+  // PostgreSQL fail closed there) and its own D1 database. Production storage is never bound here.
+  "env": {
+    "staging": {
+      "name": "roama-signal-quest-staging",
+      "workers_dev": true,
+      "preview_urls": false,
+      "routes": [],
+      // Daily: pledge rate-limit rows older than 24 h; host contact emails from 31 Jan 2027. No PostgreSQL maintenance.
+      "triggers": { "crons": ["0 3 * * *"] },
+      "vars": {
+        "CLOUDFLARE_WORKER": "true",
+        "STAR_CLAIMS_ENABLED": "false",
+        "SKIP_DATABASE_MAINTENANCE": "true",
+        "PLEDGE_ALLOWED_ORIGINS": "https://roama-tech-site.pages.dev,https://*.roama-tech-site.pages.dev,https://roama-tech-site-staging.keremeyubogluu.workers.dev,http://127.0.0.1:8813"
+      },
+      "services": [
+        {
+          "binding": "WORKER_SELF_REFERENCE",
+          "service": "roama-signal-quest-staging"
+        }
+      ],
+      "d1_databases": [
+        {
+          "binding": "PLEDGES_DB",
+          "database_name": "roama-signal-quest-staging-pledges",
+          "database_id": "a8f39d91-77f5-4591-bae6-c33e8e672e7b",
+          "migrations_dir": "d1/pledges"
+        }
+      ]
+    }
   }
 }

@@ -1,5 +1,7 @@
 import worker from './.open-next/worker.js';
 import pg from 'pg';
+import {handlePledgeApi} from './lib/pledges.ts';
+import {handleHostsApi,purgeHostEmails} from './lib/hosts.ts';
 import {ANONYMIZE_LEGACY_ANALYTICS_SQL,EXPIRE_ANONYMOUS_TOTALS_SQL,CLEAR_TOKEN_ATTRIBUTION_SQL} from './lib/analytics-maintenance.ts';
 
 async function maintainPrivacy(connectionString) {
@@ -29,7 +31,22 @@ async function maintainPrivacy(connectionString) {
 
 const cloudflareWorker={
   ...worker,
+  // The Great Signal pledges (/api/pledge, /api/pledges, /api/pledge/country) run before Next.js: no middleware,
+  // no cookies, aggregate D1 counters only (lib/pledges.ts).
+  async fetch(request,env,ctx) {
+    const pledgeResponse=await handlePledgeApi(request,env);
+    if(pledgeResponse)return pledgeResponse;
+    const hostsResponse=await handleHostsApi(request,env);
+    if(hostsResponse)return hostsResponse;
+    return worker.fetch(request,env,ctx);
+  },
   async scheduled(_controller,env,ctx) {
+    if(env.PLEDGES_DB) {
+      ctx.waitUntil(env.PLEDGES_DB.prepare('DELETE FROM pledge_rate WHERE expires_at <= ?').bind(Date.now()).run());
+      // Host contact emails are deleted on 31 January 2027 (Kerem, 30 Nov 2026).
+      ctx.waitUntil(purgeHostEmails(env.PLEDGES_DB,new Date()));
+    }
+    if(env.SKIP_DATABASE_MAINTENANCE==='true')return;
     ctx.waitUntil(maintainPrivacy(env.DATABASE_URL));
   },
 };
