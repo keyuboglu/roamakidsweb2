@@ -31,7 +31,7 @@ async function maintainPrivacy(connectionString) {
 
 const cloudflareWorker={
   ...worker,
-  // The Great Signal pledges (/api/pledge, /api/pledges, /api/pledge/country) run before Next.js: no middleware,
+  // The Great Signal pledges (/api/pledge, /api/pledges, /api/pledges/map, /api/pledge/country) run before Next.js: no middleware,
   // no cookies, aggregate D1 counters only (lib/pledges.ts).
   async fetch(request,env,ctx) {
     const pledgeResponse=await handlePledgeApi(request,env);

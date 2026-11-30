@@ -45,7 +45,8 @@ VE VG VI VN VU WF WS YE YT ZA ZM ZW`.split(/\s+/));
  */
 export const SOURCE_PATTERNS:readonly RegExp[]=Object.freeze([/^lead-[a-z0-9-]+$/,/^(fb|tg|wa|rd)-[a-z0-9-]+$/,/^ad-[a-z0-9-]+$/]);
 export const SOURCE_PATTERN_MAX=30;
-export const PLEDGE_RATE_LIMIT_PER_DAY=10;
+// 10 → 25 (Kerem, 30 Nov): schools, libraries and mobile carriers share one network address.
+export const PLEDGE_RATE_LIMIT_PER_DAY=25;
 export const PLEDGE_RATE_TTL_MS=24*60*60*1000;
 export const TURNSTILE_VERIFY_URL='https://challenges.cloudflare.com/turnstile/v0/siteverify';
 const DEFAULT_ALLOWED_ORIGINS=['https://roama.tech','https://www.roama.tech'];
@@ -167,6 +168,20 @@ export async function readTotals(db:D1Like):Promise<PledgeTotals> {
   return {total:Number(total?.count||0),countries:Number(countries?.n||0),updated:meta?.updated||null};
 }
 
+export interface PledgeMap {total:number;countryCount:number;countries:Array<{code:string}>}
+/**
+ * Public map data (/api/pledges/map, site brief 30 Nov §B): only the codes of countries with at least one pledge,
+ * sorted, never a per-country number (so a small country does not point at one family). "none" is not a country.
+ */
+export async function readMap(db:D1Like):Promise<PledgeMap> {
+  const [total,{results}]=await Promise.all([
+    db.prepare("SELECT count FROM pledge_counts WHERE dimension = 'total' AND bucket = 'all'").first<{count:number}>(),
+    db.prepare("SELECT bucket FROM pledge_counts WHERE dimension = 'country' AND bucket <> 'none' AND count > 0 ORDER BY bucket").all<{bucket:string}>(),
+  ]);
+  const countries=results.map((row)=>String(row.bucket)).filter((code)=>PLEDGE_COUNTRIES.has(code)).map((code)=>({code}));
+  return {total:Number(total?.count||0),countryCount:countries.length,countries};
+}
+
 /**
  * Full aggregate breakdown incl. per-src and per-lead counts. NOT public: GET /api/pledges returns only
  * {total, countries, updated}. Read it internally with (staging shown; production uses its own database name):
@@ -214,11 +229,11 @@ export const PUBLIC_READ={'Access-Control-Allow-Origin':'*','Access-Control-Allo
 
 export interface PledgeDeps {now?:()=>Date;fetcher?:typeof fetch}
 
-/** Handles /api/pledge, /api/pledges and /api/pledge/country. Returns null for every other path. */
+/** Handles /api/pledge, /api/pledges, /api/pledges/map and /api/pledge/country. Returns null for every other path. */
 export async function handlePledgeApi(request:Request,env:PledgeEnv,deps:PledgeDeps={}):Promise<Response|null> {
   const url=new URL(request.url);
   const path=url.pathname.replace(/\/+$/,'');
-  if(!['/api/pledge','/api/pledges','/api/pledge/country'].includes(path))return null;
+  if(!['/api/pledge','/api/pledges','/api/pledges/map','/api/pledge/country'].includes(path))return null;
   const now=deps.now?deps.now():new Date();
 
   if(path==='/api/pledges') {
@@ -235,6 +250,24 @@ export async function handlePledgeApi(request:Request,env:PledgeEnv,deps:PledgeD
     } catch(error) {
       console.error('Pledge totals unavailable:',error instanceof Error?error.message:'unknown');
       return json({total:null,countries:null,updated:null,error:'unavailable'},503,{...PUBLIC_READ,'Cache-Control':'no-store'});
+    }
+  }
+
+  if(path==='/api/pledges/map') {
+    // Same public rules as /api/pledges (no cookies, no referrer, CORS *, 30 s edge cache); /api/pledges keeps its shape.
+    if(request.method==='OPTIONS')return new Response(null,{status:204,headers:{...PUBLIC_READ,'Access-Control-Max-Age':'86400'}});
+    if(request.method!=='GET'&&request.method!=='HEAD')return json({error:'method_not_allowed'},405,{...PUBLIC_READ,Allow:'GET'});
+    const unavailable=()=>json({total:null,countryCount:null,countries:[],error:'unavailable'},503,{...PUBLIC_READ,'Cache-Control':'no-store'});
+    if(!env.PLEDGES_DB)return unavailable();
+    try {
+      const cache=request.method==='GET'?(globalThis as {caches?:{default?:Cache}}).caches?.default:undefined;
+      if(cache){const hit=await cache.match(request);if(hit)return hit;}
+      const response=json(await readMap(env.PLEDGES_DB),200,{...PUBLIC_READ,'Cache-Control':'public, max-age=30'});
+      if(cache)await cache.put(request,response.clone());
+      return response;
+    } catch(error) {
+      console.error('Pledge map unavailable:',error instanceof Error?error.message:'unknown');
+      return unavailable();
     }
   }
 

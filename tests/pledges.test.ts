@@ -101,6 +101,10 @@ describe('abuse protection',()=>{
     await expect(dailyNetworkKey('short','1.2.3.4',new Date())).rejects.toThrow();
   });
 
+  it('the per-network daily limit is 25 (Kerem, 30 Nov; was 10)',()=>{
+    expect(PLEDGE_RATE_LIMIT_PER_DAY).toBe(25);
+  });
+
   it(`allows ${PLEDGE_RATE_LIMIT_PER_DAY} attempts per network per day, then 429`,async()=>{
     for(let index=0;index<PLEDGE_RATE_LIMIT_PER_DAY;index+=1)expect((await pledge({lang:'en'})).status).toBe(200);
     const blocked=await pledge({lang:'en'});
@@ -267,5 +271,56 @@ describe('load test fixes (30 Nov)',()=>{
     expect(rows.length).toBe(1);
     expect((await pledge({lang:'en'})).status).toBe(200);
     expect(store.raw.prepare('SELECT count FROM pledge_rate').get()).toEqual({count:1});
+  });
+});
+
+describe('public map data /api/pledges/map (site brief 30 Nov §B)',()=>{
+  const map=(init?:RequestInit,e:PledgeEnv=env)=>handlePledgeApi(new Request('https://staging.example/api/pledges/map',init),e) as Promise<Response>;
+
+  it('returns only country codes with at least one pledge, never per-country counts, and excludes "none"',async()=>{
+    await pledge({country:'TR',lang:'tr'});
+    await pledge({country:'TR',lang:'tr'},{ip:'10.3.0.1'});
+    await pledge({country:'TR',lang:'tr'},{ip:'10.3.0.2'});
+    await pledge({country:'BR',lang:'pt'},{ip:'10.3.0.3'});
+    await pledge({country:'none',lang:'en'},{ip:'10.3.0.4'});
+    await pledge({lang:'en'},{ip:'10.3.0.5'});
+    const response=await map();
+    expect(response.status).toBe(200);
+    const text=await response.text();
+    expect(JSON.parse(text)).toEqual({total:6,countryCount:2,countries:[{code:'BR'},{code:'TR'}]});
+    // No per-country number anywhere: TR has 3 pledges, BR 1, "none" 2.
+    for(const entry of JSON.parse(text).countries)expect(Object.keys(entry)).toEqual(['code']);
+    expect(text).not.toMatch(/none|count"|"3"|:3[,}]|src|lang|updated/);
+  });
+
+  it('uses the same public headers as /api/pledges (CORS *, no referrer, no cookies, 30 s cache)',async()=>{
+    const response=await map();
+    expect(await response.json()).toEqual({total:0,countryCount:0,countries:[]});
+    expect(response.headers.get('Access-Control-Allow-Origin')).toBe('*');
+    expect(response.headers.get('Referrer-Policy')).toBe('no-referrer');
+    expect(response.headers.get('Cache-Control')).toBe('public, max-age=30');
+    expect(response.headers.get('Set-Cookie')).toBeNull();
+    expect((await map({method:'OPTIONS'})).status).toBe(204);
+    expect((await map({method:'POST'})).status).toBe(405);
+  });
+
+  it('is 503 without storage (never a made-up number) and leaves /api/pledges unchanged',async()=>{
+    const missing=await map(undefined,{});
+    expect(missing.status).toBe(503);
+    expect((await missing.json()).total).toBeNull();
+    await pledge({country:'DE',lang:'de'});
+    const old=await handlePledgeApi(new Request('https://staging.example/api/pledges'),env) as Response;
+    expect(await old.json()).toEqual({total:1,countries:1,updated:'2026-12-01T10:00:00.000Z'});
+  });
+
+  it('serves from the edge cache when one is available',async()=>{
+    const store2=new Map<string,Response>();
+    const cache={match:async(r:Request)=>store2.get(r.url)?.clone(),put:async(r:Request,res:Response)=>{store2.set(r.url,res);}};
+    vi.stubGlobal('caches',{default:cache});
+    try {
+      expect(await (await map()).json()).toEqual({total:0,countryCount:0,countries:[]});
+      await pledge({country:'TR',lang:'tr'});
+      expect(await (await map()).json()).toEqual({total:0,countryCount:0,countries:[]});
+    } finally {vi.unstubAllGlobals();}
   });
 });

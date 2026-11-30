@@ -8,7 +8,7 @@ An adult-organized, one-time ROAMA Kids campaign built with Next.js, TypeScript,
 
 - `POST /api/pledge` `{country?, lang, src?, token}` from allowed origins only (`PLEDGE_ALLOWED_ORIGINS`; default
   `https://roama.tech,https://www.roama.tech`). Turnstile token verified server-side (`TURNSTILE_SECRET_KEY`; the visitor's
-  address is not sent). Rate limit: 10 attempts per network per UTC day, keyed on HMAC(daily salt, address); the salt is
+  address is not sent). Rate limit: 25 attempts per network per UTC day (10 until 30 Nov), keyed on HMAC(daily salt, address); the salt is
   derived from `PLEDGE_HASH_SECRET` + date and never stored; rows are deleted 24 h after creation (on every pledge and by the
   daily cron). Stores **aggregate counters only** (D1 `pledge_counts`: total / country / lang / src). Pledges are a separate
   number from verified stars and are never added to them.
@@ -18,6 +18,8 @@ An adult-organized, one-time ROAMA Kids campaign built with Next.js, TypeScript,
 - `GET /api/pledges` → `{total, countries, updated}` (CORS `*`, `Cache-Control: public, max-age=30`, no cookies). Per-src and
   per-lead counts are **not** public. Internal read (Kerem):
   `npx wrangler d1 execute <pledge-db-name> [--env staging] --remote --command "SELECT dimension, bucket, count FROM pledge_counts ORDER BY dimension, count DESC"`
+- `GET /api/pledges/map` → `{total, countryCount, countries:[{code}]}`: only the codes of countries with ≥ 1 pledge ("none"
+  excluded), never a per-country number. Same public headers and 30 s edge cache as `/api/pledges` (site live map, brief 30 Nov §B).
 - `GET /api/pledge/country` → `{country}` from Cloudflare's `cf.country` for the visitor's own request (pre-fills the optional
   field on roama.tech; not stored, `no-store`).
 - Staging: `npm run cf:build && npx wrangler deploy --env staging` → `roama-signal-quest-staging` (workers.dev only, no cron,
