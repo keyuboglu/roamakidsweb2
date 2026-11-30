@@ -25,6 +25,26 @@ An adult-organized, one-time ROAMA Kids campaign built with Next.js, TypeScript,
 - Production (needs Kerem's approval): create the D1 database, apply the schema, add the `PLEDGES_DB` binding at top level,
   `wrangler secret put TURNSTILE_SECRET_KEY` and `PLEDGE_HASH_SECRET`, optional `TURNSTILE_EXPECTED_HOSTNAMES`.
 
+### "We're hosting too" (host registration) and the admin key
+
+- `POST /api/hosts` `{name, type, city, country, website?, email, lang, token}`: organisations only. Turnstile, 5 entries per
+  network per day, plain-text validation (length limits, control characters removed, website http/https only). Status `pending`.
+- `GET /api/hosts` → `{total, hosts:[{name, type, city, country}]}` with **approved** entries only, and `{total:null, hosts:[]}`
+  until at least 10 are approved. The contact email and website are never public.
+- Contact emails are used only for one thank-you and are **deleted on 31 January 2027** (Kerem, 30 Nov 2026): the daily cron
+  (`0 3 * * *`) and every host request after that date set `contact_email` to NULL. Pledge aggregates have no personal data and
+  are kept (the results page reads them); pledge rate-limit rows are deleted after 24 h.
+- Admin (secret `ADMIN_KEY`, ≥ 32 chars; without it every admin path is 404). On staging the key is in
+  `~/.config/roama/signal-quest-staging-admin-key` on Kerem's Mac (mode 600, not in any repository):
+
+```sh
+K=$(cat ~/.config/roama/signal-quest-staging-admin-key); W=https://roama-signal-quest-staging.keremeyubogluu.workers.dev
+curl -s -H "X-Admin-Key: $K" "$W/api/admin/hosts?status=pending"                       # list (incl. email for the thank-you)
+curl -s -H "X-Admin-Key: $K" -H 'Content-Type: application/json' -X POST "$W/api/admin/hosts" \
+  -d '{"id":"<id from the list>","status":"approved"}'                                  # or "rejected"
+curl -s -H "X-Admin-Key: $K" "$W/api/admin/pledges"                                     # per-src / per-lead / per-country counts
+```
+
 ## Architecture
 
 - Next.js App Router renders the public campaign and challenge pages.
