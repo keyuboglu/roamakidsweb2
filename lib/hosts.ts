@@ -1,0 +1,159 @@
+/**
+ * The Great Signal "We're hosting too" (web brief §7; P1 on staging by 3 Dec 2026).
+ *
+ * - POST /api/hosts {name, type, city, country, website?, email, lang, token}: Turnstile + daily-salted rate limit (shared
+ *   pledge_rate table, separate key space). Plain text only (control characters stripped, length limits, http/https
+ *   website only); the site always renders with textContent. Every entry starts as `pending`.
+ * - GET /api/hosts: approved entries only, and NOTHING (no count, no list) until at least HOSTS_MIN_PUBLIC are approved.
+ *   Public fields: name, type, city, country. The contact email and website are never public.
+ * - Admin (header `X-Admin-Key` = worker secret ADMIN_KEY, ≥ 32 chars): GET /api/admin/hosts?status=pending,
+ *   POST /api/admin/hosts {id, status: "approved"|"rejected"}, GET /api/admin/pledges (full aggregate breakdown,
+ *   per-src and per-lead counts). No admin key configured = every admin path answers 404.
+ * - Contact emails are deleted on 31 January 2027 (Kerem, 30 Nov 2026): the daily cron and every host request after
+ *   that date set contact_email to NULL (purgeHostEmails).
+ */
+import {PLEDGE_COUNTRIES,PLEDGE_LANGS,PUBLIC_READ,dailyNetworkKey,hitRateLimit,json,originAllowed,readBreakdown,verifyTurnstile,type D1Like,type PledgeEnv} from './pledges';
+
+export const HOST_TYPES=['school','library','municipality','club','other'] as const;
+export const HOSTS_MIN_PUBLIC=10;
+export const HOST_RATE_LIMIT_PER_DAY=5;
+export const HOST_EMAIL_DELETE_AT=Date.parse('2027-01-31T00:00:00Z');
+const LIMITS={name:80,city:60,website:200,email:254};
+
+export interface HostEnv extends PledgeEnv {ADMIN_KEY?:string}
+export interface HostInput {name:string;type:typeof HOST_TYPES[number];city:string;country:string;website:string|null;email:string;lang:string;token:string}
+
+/** Collapses whitespace and removes control characters. Markup characters are kept as text; the site never uses innerHTML. */
+export function cleanText(value:unknown,max:number):string|null {
+  if(typeof value!=='string')return null;
+  const text=value.normalize('NFC').replace(/[\u0000-\u001f\u007f-\u009f\u200b-\u200f\u2028-\u202e\u2066-\u2069]/g,' ').replace(/\s+/g,' ').trim();
+  if(!text||text.length>max)return null;
+  return text;
+}
+
+export function cleanWebsite(value:unknown):string|null|undefined {
+  if(value===undefined||value===null||value==='')return null;
+  if(typeof value!=='string'||value.length>LIMITS.website)return undefined;
+  try {
+    const url=new URL(value.trim());
+    if(url.protocol!=='https:'&&url.protocol!=='http:')return undefined;
+    if(url.username||url.password)return undefined;
+    return url.toString();
+  } catch {return undefined;}
+}
+
+const EMAIL=/^[^\s@<>()[\]\\,;:"]+@[^\s@<>()[\]\\,;:"]+\.[a-z]{2,}$/i;
+export function parseHostBody(body:unknown):{ok:true;value:HostInput}|{ok:false;error:string} {
+  if(!body||typeof body!=='object'||Array.isArray(body))return {ok:false,error:'invalid_body'};
+  const record=body as Record<string,unknown>;
+  const allowed=new Set(['name','type','city','country','website','email','lang','token']);
+  if(Object.keys(record).some((key)=>!allowed.has(key)))return {ok:false,error:'unexpected_field'};
+  const name=cleanText(record.name,LIMITS.name);
+  if(!name)return {ok:false,error:'invalid_name'};
+  if(typeof record.type!=='string'||!(HOST_TYPES as readonly string[]).includes(record.type))return {ok:false,error:'invalid_type'};
+  const city=cleanText(record.city,LIMITS.city);
+  if(!city)return {ok:false,error:'invalid_city'};
+  const country=typeof record.country==='string'?record.country.trim().toUpperCase():'';
+  if(!PLEDGE_COUNTRIES.has(country))return {ok:false,error:'invalid_country'};
+  const website=cleanWebsite(record.website);
+  if(website===undefined)return {ok:false,error:'invalid_website'};
+  const email=typeof record.email==='string'?record.email.trim():'';
+  if(email.length>LIMITS.email||!EMAIL.test(email))return {ok:false,error:'invalid_email'};
+  if(typeof record.lang!=='string'||!(PLEDGE_LANGS as readonly string[]).includes(record.lang))return {ok:false,error:'invalid_lang'};
+  if(typeof record.token!=='string'||!record.token||record.token.length>2048)return {ok:false,error:'missing_token'};
+  return {ok:true,value:{name,type:record.type as HostInput['type'],city,country,website,email,lang:record.lang,token:record.token}};
+}
+
+export async function purgeHostEmails(db:D1Like,now:Date):Promise<void> {
+  if(now.getTime()<HOST_EMAIL_DELETE_AT)return;
+  await db.prepare('UPDATE hosts SET contact_email = NULL, contact_deleted = 1 WHERE contact_email IS NOT NULL').run();
+}
+
+export interface PublicHosts {total:number|null;hosts:Array<{name:string;type:string;city:string;country:string}>}
+export async function readPublicHosts(db:D1Like):Promise<PublicHosts> {
+  const {results}=await db.prepare("SELECT name, type, city, country FROM hosts WHERE status = 'approved' ORDER BY country, city, name").all<{name:string;type:string;city:string;country:string}>();
+  if(results.length<HOSTS_MIN_PUBLIC)return {total:null,hosts:[]};
+  return {total:results.length,hosts:results.map(({name,type,city,country})=>({name,type,city,country}))};
+}
+
+async function adminAllowed(request:Request,key?:string):Promise<boolean> {
+  if(!key||key.length<32)return false;
+  const given=request.headers.get('X-Admin-Key')||'';
+  const encoder=new TextEncoder();
+  const digest=async(value:string)=>new Uint8Array(await crypto.subtle.digest('SHA-256',encoder.encode(value)));
+  const [a,b]=await Promise.all([digest(given),digest(key)]);
+  let diff=0;
+  for(let index=0;index<a.length;index+=1)diff|=a[index]^b[index];
+  return diff===0;
+}
+
+export interface HostDeps {now?:()=>Date;fetcher?:typeof fetch;id?:()=>string}
+
+export async function handleHostsApi(request:Request,env:HostEnv,deps:HostDeps={}):Promise<Response|null> {
+  const url=new URL(request.url);
+  const path=url.pathname.replace(/\/+$/,'');
+  if(!['/api/hosts','/api/admin/hosts','/api/admin/pledges'].includes(path))return null;
+  const now=deps.now?deps.now():new Date();
+  const db=env.PLEDGES_DB;
+
+  if(path.startsWith('/api/admin/')) {
+    const headers={'Cache-Control':'no-store'};
+    if(!await adminAllowed(request,env.ADMIN_KEY))return json({error:'not_found'},404,headers);
+    if(!db)return json({error:'unavailable'},503,headers);
+    await purgeHostEmails(db,now);
+    if(path==='/api/admin/pledges'&&request.method==='GET')return json(await readBreakdown(db),200,headers);
+    if(path==='/api/admin/hosts'&&request.method==='GET') {
+      const status=url.searchParams.get('status')||'pending';
+      if(!['pending','approved','rejected'].includes(status))return json({error:'invalid_status'},400,headers);
+      const {results}=await db.prepare('SELECT id, name, type, city, country, website, contact_email AS email, lang, status, created_day AS created, reviewed_day AS reviewed FROM hosts WHERE status = ? ORDER BY created_day, name').bind(status).all();
+      return json({status,hosts:results},200,headers);
+    }
+    if(path==='/api/admin/hosts'&&request.method==='POST') {
+      let body:{id?:unknown;status?:unknown};
+      try {body=await request.json();} catch {return json({error:'invalid_json'},400,headers);}
+      if(typeof body.id!=='string'||!['approved','rejected','pending'].includes(String(body.status)))return json({error:'invalid_body'},400,headers);
+      await db.prepare('UPDATE hosts SET status = ?, reviewed_day = ? WHERE id = ?').bind(body.status,now.toISOString().slice(0,10),body.id).run();
+      const row=await db.prepare('SELECT id, status FROM hosts WHERE id = ?').bind(body.id).first();
+      return row?json(row,200,headers):json({error:'not_found'},404,headers);
+    }
+    return json({error:'method_not_allowed'},405,headers);
+  }
+
+  if(request.method==='GET'||request.method==='HEAD') {
+    if(!db)return json({total:null,hosts:[],error:'unavailable'},503,{...PUBLIC_READ,'Cache-Control':'no-store'});
+    await purgeHostEmails(db,now);
+    return json(await readPublicHosts(db),200,{...PUBLIC_READ,'Cache-Control':'public, max-age=60'});
+  }
+
+  const origin=request.headers.get('Origin');
+  const allowed=originAllowed(origin,env.PLEDGE_ALLOWED_ORIGINS);
+  const cors:Record<string,string>=allowed&&origin?{'Access-Control-Allow-Origin':origin,'Access-Control-Allow-Methods':'GET, POST','Access-Control-Allow-Headers':'Content-Type',Vary:'Origin','Cache-Control':'no-store'}:{'Cache-Control':'no-store',Vary:'Origin'};
+  if(request.method==='OPTIONS')return new Response(null,{status:allowed?204:403,headers:{...cors,'Access-Control-Max-Age':'86400'}});
+  if(request.method!=='POST')return json({error:'method_not_allowed'},405,cors);
+  if(!allowed)return json({error:'origin_not_allowed'},403,cors);
+  if(!db||!env.TURNSTILE_SECRET_KEY||!env.PLEDGE_HASH_SECRET||env.PLEDGE_HASH_SECRET.length<32)return json({error:'unavailable'},503,cors);
+  let body:unknown;
+  try {
+    const text=await request.text();
+    if(text.length>4096)return json({error:'too_large'},413,cors);
+    body=JSON.parse(text);
+  } catch {return json({error:'invalid_json'},400,cors);}
+  const parsed=parseHostBody(body);
+  if(!parsed.ok)return json({error:parsed.error},400,cors);
+  try {
+    const key=await dailyNetworkKey(env.PLEDGE_HASH_SECRET,`hosts:${request.headers.get('CF-Connecting-IP')||'unknown'}`,now);
+    if(!await hitRateLimit(db,key,now,HOST_RATE_LIMIT_PER_DAY))return json({error:'rate_limited'},429,{...cors,'Retry-After':'3600'});
+    const check=await verifyTurnstile(parsed.value.token,env.TURNSTILE_SECRET_KEY,deps.fetcher);
+    const expected=(env.TURNSTILE_EXPECTED_HOSTNAMES||'').split(',').map((host)=>host.trim()).filter(Boolean);
+    if(!check.success||(expected.length&&!expected.includes(check.hostname||'')))return json({error:'verification_failed'},403,cors);
+    await purgeHostEmails(db,now);
+    const {name,type,city,country,website,email,lang}=parsed.value;
+    const stored=now.getTime()>=HOST_EMAIL_DELETE_AT?null:email;
+    await db.prepare('INSERT INTO hosts (id, name, type, city, country, website, contact_email, contact_deleted, lang, status, created_day) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)')
+      .bind(deps.id?deps.id():crypto.randomUUID(),name,type,city,country,website,stored,stored?0:1,lang,'pending',now.toISOString().slice(0,10)).run();
+    return json({ok:true,status:'pending'},200,cors);
+  } catch(error) {
+    console.error('Host registration failed:',error instanceof Error?error.message:'unknown');
+    return json({error:'unavailable'},503,cors);
+  }
+}

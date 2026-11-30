@@ -44,7 +44,8 @@
       "workers_dev": true,
       "preview_urls": false,
       "routes": [],
-      "triggers": { "crons": [] },
+      // Daily: pledge rate-limit rows older than 24 h; host contact emails from 31 Jan 2027. No PostgreSQL maintenance.
+      "triggers": { "crons": ["0 3 * * *"] },
       "vars": {
         "CLOUDFLARE_WORKER": "true",
         "STAR_CLAIMS_ENABLED": "false",
