@@ -226,7 +226,12 @@ export async function handlePledgeApi(request:Request,env:PledgeEnv,deps:PledgeD
     if(request.method!=='GET'&&request.method!=='HEAD')return json({error:'method_not_allowed'},405,{...PUBLIC_READ,Allow:'GET'});
     if(!env.PLEDGES_DB)return json({total:null,countries:null,updated:null,error:'unavailable'},503,{...PUBLIC_READ,'Cache-Control':'no-store'});
     try {
-      return json(await readTotals(env.PLEDGES_DB),200,{...PUBLIC_READ,'Cache-Control':'public, max-age=30'});
+      // Load test 30 Nov: serve GETs from the Cloudflare edge cache for 30 s to keep D1 reads low at 18:00 peaks.
+      const cache=request.method==='GET'?(globalThis as {caches?:{default?:Cache}}).caches?.default:undefined;
+      if(cache){const hit=await cache.match(request);if(hit)return hit;}
+      const response=json(await readTotals(env.PLEDGES_DB),200,{...PUBLIC_READ,'Cache-Control':'public, max-age=30'});
+      if(cache)await cache.put(request,response.clone());
+      return response;
     } catch(error) {
       console.error('Pledge totals unavailable:',error instanceof Error?error.message:'unknown');
       return json({total:null,countries:null,updated:null,error:'unavailable'},503,{...PUBLIC_READ,'Cache-Control':'no-store'});
@@ -269,9 +274,15 @@ export async function handlePledgeApi(request:Request,env:PledgeEnv,deps:PledgeD
     const expected=(env.TURNSTILE_EXPECTED_HOSTNAMES||'').split(',').map((host)=>host.trim()).filter(Boolean);
     if(!check.success||(expected.length&&!expected.includes(check.hostname||'')))return json({error:'verification_failed'},403,cors);
     await recordPledge(env.PLEDGES_DB,parsed.value,now);
-    return json({ok:true,...await readTotals(env.PLEDGES_DB)},200,cors);
   } catch(error) {
     console.error('Pledge failed:',error instanceof Error?error.message:'unknown');
     return json({error:'unavailable'},503,cors);
   }
+  // Load test 30 Nov: once the pledge is recorded it is a success, even if reading the totals fails under load
+  // (a 503 here made the site show "failed", the family retried and was counted twice).
+  let totals:PledgeTotals|{total:null;countries:null;updated:null}={total:null,countries:null,updated:null};
+  try {totals=await readTotals(env.PLEDGES_DB);} catch(error) {
+    console.error('Pledge totals unavailable after a recorded pledge:',error instanceof Error?error.message:'unknown');
+  }
+  return json({ok:true,...totals},200,cors);
 }

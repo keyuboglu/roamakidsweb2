@@ -235,3 +235,37 @@ describe('no load-test bypass ships',()=>{
     expect(source).not.toMatch(/LOADTEST/i);
   });
 });
+
+describe('load test fixes (30 Nov)',()=>{
+  it('a recorded pledge is a 200 even when reading the totals fails, so a retry never double-counts',async()=>{
+    const real=store.db;
+    env.PLEDGES_DB={...real,prepare:(sql:string)=>{
+      if(/FROM pledge_counts WHERE dimension = 'total'/.test(sql))throw new Error('D1 overloaded');
+      return real.prepare(sql);
+    }} as D1Like;
+    const response=await pledge({lang:'en',country:'TR',src:'ad-meta-tr'});
+    expect(response.status).toBe(200);
+    expect(await response.json()).toEqual({ok:true,total:null,countries:null,updated:null});
+    env.PLEDGES_DB=real;
+    expect(store.raw.prepare("SELECT count FROM pledge_counts WHERE dimension='total'").get()).toEqual({count:1});
+  });
+
+  it('a failure before the pledge is recorded is still a 503 and counts nothing',async()=>{
+    const real=store.db;
+    env.PLEDGES_DB={...real,batch:async()=>{throw new Error('D1 overloaded');}} as D1Like;
+    expect((await pledge({lang:'en'})).status).toBe(503);
+    env.PLEDGES_DB=real;
+    expect(store.raw.prepare("SELECT COUNT(*) AS n FROM pledge_counts").get()).toEqual({n:0});
+  });
+
+  it('an expired rate-limit row no longer blocks the network',async()=>{
+    for(let i=0;i<PLEDGE_RATE_LIMIT_PER_DAY;i++)expect((await pledge({lang:'en'})).status).toBe(200);
+    expect((await pledge({lang:'en'})).status).toBe(429);
+    // 24 h + 1 min later (same daily salt bucket irrelevant: the row itself has expired) the network may pledge again.
+    const rows=store.raw.prepare('SELECT key FROM pledge_rate').all() as {key:string}[];
+    store.raw.prepare('UPDATE pledge_rate SET expires_at = ?').run(now().getTime()-1);
+    expect(rows.length).toBe(1);
+    expect((await pledge({lang:'en'})).status).toBe(200);
+    expect(store.raw.prepare('SELECT count FROM pledge_rate').get()).toEqual({count:1});
+  });
+});
