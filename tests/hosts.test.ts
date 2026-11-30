@@ -6,7 +6,7 @@ import type {D1Like,D1StatementLike} from '@/lib/pledges';
 
 function sqliteD1():{db:D1Like;raw:DatabaseSync} {
   const raw=new DatabaseSync(':memory:');
-  for(const file of ['0001_init.sql','0002_hosts.sql'])raw.exec(readFileSync(new URL(`../d1/pledges/${file}`,import.meta.url),'utf8'));
+  for(const file of ['0001_init.sql','0002_hosts.sql','0003_daily.sql'])raw.exec(readFileSync(new URL(`../d1/pledges/${file}`,import.meta.url),'utf8'));
   const statement=(sql:string,values:unknown[]=[]):D1StatementLike=>({
     bind:(...next:unknown[])=>statement(sql,next),
     first:async<T>()=>(raw.prepare(sql).get(...values as never[]) as T)??null,
@@ -108,5 +108,30 @@ describe('admin path',()=>{
     store.raw.exec("INSERT INTO pledge_counts VALUES ('src','lead-rockclub',3),('total','all',3)");
     expect(await (await admin('/api/admin/pledges')).json()).toEqual({src:{'lead-rockclub':3},total:{all:3}});
     expect((await admin('/api/admin/pledges',{},'')).status).toBe(404);
+  });
+
+  it('daily report (30 Nov): UTC day x source x country counts, prefix filter, CSV, key only',async()=>{
+    const {recordPledge}=await import('@/lib/pledges');
+    await recordPledge(store.db,{country:'TR',lang:'tr',src:'ad-meta-tr'},new Date('2026-12-02T23:30:00Z'));
+    await recordPledge(store.db,{country:'TR',lang:'tr',src:'ad-meta-tr'},new Date('2026-12-02T08:00:00Z'));
+    await recordPledge(store.db,{country:'DE',lang:'de',src:'lead-rockclub'},new Date('2026-12-03T00:10:00Z'));
+    await recordPledge(store.db,{country:'none',lang:'en',src:'direct'},new Date('2026-12-03T09:00:00Z'));
+    const all=await (await admin('/api/admin/pledges/daily')).json();
+    expect(all.rows).toEqual([
+      {day:'2026-12-02',src:'ad-meta-tr',country:'TR',count:2},
+      {day:'2026-12-03',src:'direct',country:'none',count:1},
+      {day:'2026-12-03',src:'lead-rockclub',country:'DE',count:1},
+    ]);
+    expect((await (await admin('/api/admin/pledges/daily?prefix=ad-')).json()).rows.map((row:{src:string})=>row.src)).toEqual(['ad-meta-tr']);
+    expect((await (await admin('/api/admin/pledges/daily?from=2026-12-03&prefix=lead-')).json()).rows).toEqual([{day:'2026-12-03',src:'lead-rockclub',country:'DE',count:1}]);
+    const csv=await admin('/api/admin/pledges/daily?format=csv&prefix=ad-');
+    expect(csv.headers.get('Content-Type')).toContain('text/csv');
+    expect(await csv.text()).toBe('day,src,country,count\n2026-12-02,ad-meta-tr,TR,2\n');
+    expect((await admin('/api/admin/pledges/daily',{},'')).status).toBe(404);
+    expect((await admin('/api/admin/pledges/daily',{},'wrong-key-000000000000000000000000000')).status).toBe(404);
+    // Bad filters fall back to safe defaults (no SQL injection surface): prefix must match [a-z0-9-]{1,30}.
+    expect((await (await admin("/api/admin/pledges/daily?prefix=x'%20OR%201=1--")).json()).rows).toHaveLength(3);
+    const dump=JSON.stringify(store.raw.prepare('SELECT * FROM pledge_daily').all());
+    expect(dump).not.toMatch(/203\.0\.113|token|@/);
   });
 });

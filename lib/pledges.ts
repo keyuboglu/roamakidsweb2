@@ -150,6 +150,9 @@ export async function recordPledge(db:D1Like,input:Pick<PledgeInput,'country'|'l
     db.prepare(upsert).bind('country',input.country),
     db.prepare(upsert).bind('lang',input.lang),
     db.prepare(upsert).bind('src',input.src),
+    // Daily report (admin only): UTC day x source x country, counts only.
+    db.prepare('INSERT INTO pledge_daily (day, src, country, count) VALUES (?, ?, ?, 1) ON CONFLICT(day, src, country) DO UPDATE SET count = count + 1')
+      .bind(now.toISOString().slice(0,10),input.src,input.country),
     db.prepare('INSERT INTO pledge_meta (id, updated) VALUES (1, ?) ON CONFLICT(id) DO UPDATE SET updated = excluded.updated').bind(now.toISOString()),
   ]);
 }
@@ -170,6 +173,21 @@ export async function readTotals(db:D1Like):Promise<PledgeTotals> {
  *   npx wrangler d1 execute roama-signal-quest-staging-pledges --env staging --remote \
  *     --command "SELECT bucket, count FROM pledge_counts WHERE dimension = 'src' AND bucket LIKE 'lead-%' ORDER BY count DESC"
  */
+export interface DailyRow {day:string;src:string;country:string;count:number}
+const DAY=/^\d{4}-\d{2}-\d{2}$/;
+/** Admin-only daily report rows (UTC day x source x country). `prefix` narrows to e.g. "ad-" or "lead-". */
+export async function readDaily(db:D1Like,opts:{from?:string|null;to?:string|null;prefix?:string|null}={}):Promise<DailyRow[]> {
+  const from=opts.from&&DAY.test(opts.from)?opts.from:'0000-00-00';
+  const to=opts.to&&DAY.test(opts.to)?opts.to:'9999-99-99';
+  const prefix=opts.prefix&&/^[a-z0-9-]{1,30}$/.test(opts.prefix)?opts.prefix:'';
+  const {results}=await db.prepare('SELECT day, src, country, count FROM pledge_daily WHERE day >= ? AND day <= ? AND src LIKE ? ORDER BY day, src, country')
+    .bind(from,to,`${prefix}%`).all<DailyRow>();
+  return results.map((row)=>({day:row.day,src:row.src,country:row.country,count:Number(row.count)}));
+}
+export function dailyCsv(rows:DailyRow[]):string {
+  return ['day,src,country,count',...rows.map((row)=>`${row.day},${row.src},${row.country},${row.count}`)].join('\n')+'\n';
+}
+
 export async function readBreakdown(db:D1Like):Promise<Record<string,Record<string,number>>> {
   const {results}=await db.prepare('SELECT dimension, bucket, count FROM pledge_counts ORDER BY dimension, bucket').all<{dimension:string;bucket:string;count:number}>();
   const out:Record<string,Record<string,number>>={};
@@ -246,7 +264,7 @@ export async function handlePledgeApi(request:Request,env:PledgeEnv,deps:PledgeD
   const address=request.headers.get('CF-Connecting-IP')||'unknown';
   try {
     const key=await dailyNetworkKey(env.PLEDGE_HASH_SECRET,address,now);
-    if(!await hitRateLimit(env.PLEDGES_DB,key,now))return json({error:'rate_limited'},429,{...cors,'Retry-After':'3600'});
+    if(!await hitRateLimit(env.PLEDGES_DB,key,now,Number((env as {PLEDGE_LOADTEST_RATE_LIMIT?:string}).PLEDGE_LOADTEST_RATE_LIMIT)||PLEDGE_RATE_LIMIT_PER_DAY))return json({error:'rate_limited'},429,{...cors,'Retry-After':'3600'});
     const check=await verifyTurnstile(parsed.value.token,env.TURNSTILE_SECRET_KEY,deps.fetcher);
     const expected=(env.TURNSTILE_EXPECTED_HOSTNAMES||'').split(',').map((host)=>host.trim()).filter(Boolean);
     if(!check.success||(expected.length&&!expected.includes(check.hostname||'')))return json({error:'verification_failed'},403,cors);

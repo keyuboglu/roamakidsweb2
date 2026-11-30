@@ -9,7 +9,7 @@ import {
 /** Wraps node:sqlite in the small D1 surface the worker uses, so the real schema and SQL are exercised. */
 function sqliteD1():{db:D1Like;raw:DatabaseSync} {
   const raw=new DatabaseSync(':memory:');
-  raw.exec(readFileSync(new URL('../d1/pledges/0001_init.sql',import.meta.url),'utf8'));
+  for(const file of ['0001_init.sql','0003_daily.sql'])raw.exec(readFileSync(new URL(`../d1/pledges/${file}`,import.meta.url),'utf8'));
   const statement=(sql:string,values:unknown[]=[]):D1StatementLike=>({
     bind:(...next:unknown[])=>statement(sql,next),
     first:async<T>()=>(raw.prepare(sql).get(...values as never[]) as T)??null,
@@ -53,10 +53,11 @@ describe('pledge storage is aggregate-only',()=>{
     expect(await readBreakdown(store.db)).toEqual({
       total:{all:3},country:{TR:1,BR:1,none:1},lang:{tr:1,pt:1,en:1},src:{chain:1,'pledge-share':1,other:1},
     });
-    const dump=JSON.stringify(['pledge_counts','pledge_meta','pledge_rate'].map((table)=>store.raw.prepare(`SELECT * FROM ${table}`).all()));
+    const dump=JSON.stringify(['pledge_counts','pledge_daily','pledge_meta','pledge_rate'].map((table)=>store.raw.prepare(`SELECT * FROM ${table}`).all()));
     for(const secret of ['203.0.113.9','198.51.100.7','192.0.2.1','XXXX.DUMMY.TOKEN','free text','Hello'])expect(dump).not.toContain(secret);
     const tables=store.raw.prepare("SELECT name FROM sqlite_master WHERE type='table' ORDER BY name").all().map((row)=>(row as {name:string}).name);
-    expect(tables).toEqual(['pledge_counts','pledge_meta','pledge_rate']);
+    // + pledge_daily (30 Nov daily report: UTC day x source x country counts only).
+    expect(tables).toEqual(['pledge_counts','pledge_daily','pledge_meta','pledge_rate']);
   });
 
   it('accepts chain, pledge-share and ics from day one and counts each separately; unknown sources become "other"',async()=>{
