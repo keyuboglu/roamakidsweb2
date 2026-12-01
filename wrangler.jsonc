@@ -55,7 +55,7 @@
         "CLOUDFLARE_WORKER": "true",
         "STAR_CLAIMS_ENABLED": "false",
         "SKIP_DATABASE_MAINTENANCE": "true",
-        "PLEDGE_ALLOWED_ORIGINS": "https://roama-tech-site.pages.dev,https://*.roama-tech-site.pages.dev,https://roama-tech-site-staging.keremeyubogluu.workers.dev,https://roama-tech-site-staging-home.keremeyubogluu.workers.dev,https://roama-tech-site-staging-host.keremeyubogluu.workers.dev,http://127.0.0.1:8813"
+        "PLEDGE_ALLOWED_ORIGINS": "https://roama-tech-site.pages.dev,https://*.roama-tech-site.pages.dev,https://roama-tech-site-staging.keremeyubogluu.workers.dev,https://roama-tech-site-staging-home.keremeyubogluu.workers.dev,https://roama-tech-site-staging-host.keremeyubogluu.workers.dev,https://roama-tech-site-staging-look.keremeyubogluu.workers.dev,https://roama-tech-site-staging-grownups.keremeyubogluu.workers.dev,http://127.0.0.1:8813,http://127.0.0.1:8861,http://127.0.0.1:8871"
       },
       "services": [
         {

@@ -111,7 +111,7 @@ export async function readPublicHosts(db:D1Like):Promise<PublicHosts> {
   return {total:results.length,hosts:results.map(({name,type,city,country})=>({name,type,city,country}))};
 }
 
-async function adminAllowed(request:Request,key?:string):Promise<boolean> {
+export async function adminAllowed(request:Request,key?:string):Promise<boolean> {
   if(!key||key.length<32)return false;
   const given=request.headers.get('X-Admin-Key')||'';
   const encoder=new TextEncoder();

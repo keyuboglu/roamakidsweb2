@@ -55,6 +55,25 @@ curl -s -H "X-Admin-Key: $K" -H 'Content-Type: application/json' -X POST "$W/api
 curl -s -H "X-Admin-Key: $K" "$W/api/admin/pledges"                                     # per-src / per-lead / per-country counts
 ```
 
+### "ROAMA for grown-ups" waitlist (roama.tech/grown-ups, Kerem 1 Dec 2026)
+
+Website only (never the Kids app). `lib/grownups.ts`, routed in `cloudflare-worker.mjs` after hosts. Table `grownups`
+(migration `d1/pledges/0005_grownups.sql`; **apply before deploying this code**).
+- `POST /api/grownups` `{email, consent:true, lang, src?, token}`: allowed origins only, Turnstile, 5 tries per network per day
+  (daily-salted HMAC key in `pledge_rate`, deleted after 24 h), email ≤ 254 chars, consent must be `true`, no other field.
+  Stored: `id, email (trimmed, lower-case, UNIQUE), lang, src (home | great-signal | direct | other), created (UTC day)`.
+  A repeated email gets the same `{ok:true}` (no enumeration). Opt-in only: nothing is copied from pledges or hosts.
+- Retention (proposal, Kerem decides): the list is deleted after the one email, at the latest after 31 Dec 2027
+  (`GROWNUPS_DELETE_AT`; the daily cron and every waitlist request delete all rows from then on).
+- Admin (same `X-Admin-Key`):
+
+```sh
+curl -s -H "X-Admin-Key: $K" "$W/api/admin/grownups"                     # {total, lang, src, days} — counts only
+curl -s -H "X-Admin-Key: $K" "$W/api/admin/grownups?format=csv"          # email,lang,src,created
+curl -s -H "X-Admin-Key: $K" -X DELETE "$W/api/admin/grownups?email=a%40b.org"   # deletion request → {deleted:0|1}
+scripts/grownups-report.sh [prod|staging]                               # prints the count (no emails)
+```
+
 ## Architecture
 
 - Next.js App Router renders the public campaign and challenge pages.

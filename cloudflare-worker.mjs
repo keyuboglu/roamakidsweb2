@@ -2,6 +2,7 @@ import worker from './.open-next/worker.js';
 import pg from 'pg';
 import {handlePledgeApi} from './lib/pledges.ts';
 import {handleHostsApi,purgeHostEmails} from './lib/hosts.ts';
+import {handleGrownupsApi,purgeGrownups} from './lib/grownups.ts';
 import {ANONYMIZE_LEGACY_ANALYTICS_SQL,EXPIRE_ANONYMOUS_TOTALS_SQL,CLEAR_TOKEN_ATTRIBUTION_SQL} from './lib/analytics-maintenance.ts';
 
 async function maintainPrivacy(connectionString) {
@@ -38,6 +39,9 @@ const cloudflareWorker={
     if(pledgeResponse)return pledgeResponse;
     const hostsResponse=await handleHostsApi(request,env);
     if(hostsResponse)return hostsResponse;
+    // "ROAMA for grown-ups" waitlist (roama.tech/grown-ups, Kerem 1 Dec): POST /api/grownups + admin /api/admin/grownups.
+    const grownupsResponse=await handleGrownupsApi(request,env);
+    if(grownupsResponse)return grownupsResponse;
     return worker.fetch(request,env,ctx);
   },
   async scheduled(_controller,env,ctx) {
@@ -45,6 +49,8 @@ const cloudflareWorker={
       ctx.waitUntil(env.PLEDGES_DB.prepare('DELETE FROM pledge_rate WHERE expires_at <= ?').bind(Date.now()).run());
       // Host contact emails are deleted on 31 January 2027 (Kerem, 30 Nov 2026).
       ctx.waitUntil(purgeHostEmails(env.PLEDGES_DB,new Date()));
+      // Grown-ups waitlist: whole list deleted from the retention date on (proposal: after 31 Dec 2027).
+      ctx.waitUntil(purgeGrownups(env.PLEDGES_DB,new Date()));
     }
     if(env.SKIP_DATABASE_MAINTENANCE==='true')return;
     ctx.waitUntil(maintainPrivacy(env.DATABASE_URL));
