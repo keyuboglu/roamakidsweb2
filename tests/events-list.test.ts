@@ -145,7 +145,7 @@ describe('token unsubscribe (both lists)',()=>{
     const line=(await (await admin('/api/admin/events?format=csv')).text()).split('\n')[1].split(',');
     const page=new URL(line[6]);
     expect(page.origin+page.pathname).toBe('https://roama.tech/unsubscribe');
-    expect(Object.fromEntries(page.searchParams)).toEqual({list:'events',e:'ada@example.org',t:await unsubscribeToken(SECRET,'events','ada@example.org'),lang:'en'});
+    expect(Object.fromEntries(page.searchParams)).toEqual({list:'events',e:'ada@example.org',t:await unsubscribeToken(SECRET,'events','ada@example.org'),hl:'en'});
     const response=await unsubscribe({headers:{'Content-Type':'application/json',Origin:ORIGIN},body:JSON.stringify({list:'events',e:'ada@example.org',t:page.searchParams.get('t')})});
     expect(response.status).toBe(200);
     expect(await response.json()).toEqual({ok:true});

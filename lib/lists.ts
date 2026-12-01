@@ -169,7 +169,8 @@ export async function unsubscribeLinks(list:ListName,email:string,lang:string,se
   const token=await unsubscribeToken(secret,list,email);
   const query=new URLSearchParams({list,e:email,t:token});
   const page=new URL(env.LISTS_UNSUBSCRIBE_PAGE||DEFAULT_UNSUBSCRIBE_PAGE);
-  page.search=new URLSearchParams({list,e:email,t:token,lang}).toString();
+  // "hl", not "lang": roama.tech treats ?lang= as its language redirect.
+  page.search=new URLSearchParams({list,e:email,t:token,hl:lang}).toString();
   return {page:page.toString(),oneClick:`${workerOrigin}${UNSUBSCRIBE_PATH}?${query.toString()}`};
 }
 

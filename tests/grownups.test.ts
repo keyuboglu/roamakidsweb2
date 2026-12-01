@@ -84,7 +84,7 @@ describe('grown-ups waitlist sign-up',()=>{
     expect(rows()).toHaveLength(1);
     expect(await (await admin('/api/admin/grownups?format=csv')).text()).toBe('email,lang,src,marketing,country,held,created,unsubscribe_url,one_click_url\n');
     const held=await (await admin('/api/admin/grownups?format=csv&include_held=1')).text();
-    expect(held.split('\n')[1]).toMatch(/^ada@example\.org,tr,home,1,TR,1,2026-12-02,https:\/\/roama\.tech\/unsubscribe\?list=grownups&e=ada%40example\.org&t=[0-9a-f]{32}&lang=tr,https:\/\/staging\.example\/api\/lists\/unsubscribe\?list=grownups/);
+    expect(held.split('\n')[1]).toMatch(/^ada@example\.org,tr,home,1,TR,1,2026-12-02,https:\/\/roama\.tech\/unsubscribe\?list=grownups&e=ada%40example\.org&t=[0-9a-f]{32}&hl=tr,https:\/\/staging\.example\/api\/lists\/unsubscribe\?list=grownups/);
     expect(await (await admin('/api/admin/grownups')).json()).toMatchObject({total:1,country:{TR:1,other:0},held:1,sendable:0,countedOnly:0,iysReady:false});
     // Kerem flips IYS_READY=true once İYS is done: the default export then includes the row (held = 0).
     env.IYS_READY='true';
