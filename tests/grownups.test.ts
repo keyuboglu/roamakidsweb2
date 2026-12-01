@@ -6,7 +6,7 @@ import type {D1Like,D1StatementLike} from '@/lib/pledges';
 
 function sqliteD1():{db:D1Like;raw:DatabaseSync} {
   const raw=new DatabaseSync(':memory:');
-  for(const file of ['0001_init.sql','0002_hosts.sql','0003_daily.sql','0004_host_lead_code.sql','0005_grownups.sql','0006_grownups_tr_marketing.sql'])raw.exec(readFileSync(new URL(`../d1/pledges/${file}`,import.meta.url),'utf8'));
+  for(const file of ['0001_init.sql','0002_hosts.sql','0003_daily.sql','0004_host_lead_code.sql','0005_grownups.sql','0006_grownups_tr_marketing.sql','0007_lists_send_hold.sql','0008_events_list.sql'])raw.exec(readFileSync(new URL(`../d1/pledges/${file}`,import.meta.url),'utf8'));
   const statement=(sql:string,values:unknown[]=[]):D1StatementLike=>({
     bind:(...next:unknown[])=>statement(sql,next),
     first:async<T>()=>(raw.prepare(sql).get(...values as never[]) as T)??null,
@@ -70,20 +70,36 @@ describe('grown-ups waitlist sign-up',()=>{
     expect((await post({...valid,email:'c@example.org',marketing:1},{ip:'10.0.0.3'})).status).toBe(400);
   });
 
-  it('Türkiye: never stores the email, only the keyed hash + lang/src/day/country=TR, same answer, de-duplicated',async()=>{
+  // Retargeted (Kerem 1 Dec, second decision): Türkiye was "counted only, email not stored"; now the email IS stored with the
+  // consent but held for İYS (send_hold = 'iys') and never exported for sending until IYS_READY=true.
+  it('Türkiye: stores the email with send_hold=iys, same answer, de-duplicated, excluded from the default CSV',async()=>{
     env.GROWNUPS_COUNTRY_TEST_HEADER='true';
     const response=await post({...valid,marketing:true},{country:'TR'});
     expect(response.status).toBe(200);
     expect(await response.json()).toEqual({ok:true});
-    expect(rows()).toEqual([{id:'g1',email:null,lang:'tr',src:'home',country:'TR',marketing:0,created:'2026-12-02'}]);
-    expect(JSON.stringify(store.raw.prepare('SELECT * FROM grownups').all())).not.toMatch(/ada|example/i);
+    expect(rows()).toEqual([{id:'g1',email:'ada@example.org',lang:'tr',src:'home',country:'TR',marketing:1,created:'2026-12-02'}]);
+    expect(store.raw.prepare('SELECT send_hold FROM grownups').get()).toEqual({send_hold:'iys'});
     const again=await post({...valid,email:' ADA@example.org'},{ip:'10.0.0.2'});
     expect(await again.json()).toEqual({ok:true});
     expect(rows()).toHaveLength(1);
-    const csv=await (await admin('/api/admin/grownups?format=csv')).text();
-    expect(csv).toBe('email,lang,src,marketing,created\n');
+    expect(await (await admin('/api/admin/grownups?format=csv')).text()).toBe('email,lang,src,marketing,country,held,created,unsubscribe_url,one_click_url\n');
+    const held=await (await admin('/api/admin/grownups?format=csv&include_held=1')).text();
+    expect(held.split('\n')[1]).toMatch(/^ada@example\.org,tr,home,1,TR,1,2026-12-02,https:\/\/roama\.tech\/unsubscribe\?list=grownups&e=ada%40example\.org&t=[0-9a-f]{32}&hl=tr,https:\/\/staging\.example\/api\/lists\/unsubscribe\?list=grownups/);
+    expect(await (await admin('/api/admin/grownups')).json()).toMatchObject({total:1,country:{TR:1,other:0},held:1,sendable:0,countedOnly:0,iysReady:false});
+    // Kerem flips IYS_READY=true once İYS is done: the default export then includes the row (held = 0).
+    env.IYS_READY='true';
+    expect((await (await admin('/api/admin/grownups?format=csv')).text()).split('\n')[1]).toMatch(/^ada@example\.org,tr,home,1,TR,0,2026-12-02,/);
+    expect(await (await admin('/api/admin/grownups')).json()).toMatchObject({held:0,sendable:1,iysReady:true});
     expect(await (await admin('/api/admin/grownups?email=ada%40example.org',{method:'DELETE'})).json()).toEqual({deleted:1});
     expect(rows()).toEqual([]);
+  });
+
+  it('keeps older Türkiye rows (no email, before 0007) as counted only: never exported, still found by DELETE',async()=>{
+    const hash=await grownupsEmailHash(SECRET,'old@example.org');
+    store.raw.prepare("INSERT INTO grownups (id, email, email_hash, lang, src, country, marketing, created) VALUES ('old', NULL, ?, 'tr', 'home', 'TR', 0, '2026-12-01')").run(hash);
+    expect(await (await admin('/api/admin/grownups')).json()).toMatchObject({total:1,held:0,sendable:0,countedOnly:1});
+    expect(await (await admin('/api/admin/grownups?format=csv&include_held=1')).text()).toBe('email,lang,src,marketing,country,held,created,unsubscribe_url,one_click_url\n');
+    expect(await (await admin('/api/admin/grownups?email=old%40example.org',{method:'DELETE'})).json()).toEqual({deleted:1});
   });
 
   it('ignores the test country header unless the staging flag is set, and reads request.cf.country',async()=>{
@@ -92,7 +108,7 @@ describe('grown-ups waitlist sign-up',()=>{
     const request=new Request('https://staging.example/api/grownups',{method:'POST',body:JSON.stringify({...valid,email:'z@example.org'}),headers:{'Content-Type':'application/json',Origin:ORIGIN,'CF-Connecting-IP':'10.7.7.7'}});
     Object.defineProperty(request,'cf',{value:{country:'TR'}});
     expect((await handleGrownupsApi(request,env,{now:day('2026-12-02T10:00:00Z'),fetcher,id:()=>'gcf'}) as Response).status).toBe(200);
-    expect(rows().find((row)=>row.id==='gcf')).toMatchObject({country:'TR',email:null});
+    expect(rows().find((row)=>row.id==='gcf')).toMatchObject({country:'TR',email:'z@example.org'});
   });
 
   it('accepts only email, consent, lang, src and token; consent must be exactly true',()=>{
@@ -168,7 +184,7 @@ describe('grown-ups waitlist admin',()=>{
     await post({...valid,email:'b@example.org',lang:'en',src:'great-signal'},{ip:'10.0.0.2'});
     await post({...valid,email:'c@example.org',lang:'en',src:undefined},{ip:'10.0.0.3',now:day('2026-12-03T09:00:00Z'),country:'TR'});
     const summary=await (await admin('/api/admin/grownups')).json();
-    expect(summary).toEqual({total:3,country:{TR:1,other:2},lang:{en:2,tr:1},src:{direct:1,'great-signal':1,home:1},marketing:1,days:[{day:'2026-12-02',count:2},{day:'2026-12-03',count:1}]});
+    expect(summary).toEqual({list:'grownups',total:3,country:{TR:1,other:2},held:1,sendable:2,countedOnly:0,iysReady:false,lang:{en:2,tr:1},src:{direct:1,'great-signal':1,home:1},marketing:1,days:[{day:'2026-12-02',count:2},{day:'2026-12-03',count:1}]});
     expect(JSON.stringify(summary)).not.toContain('@');
   });
 
@@ -178,7 +194,9 @@ describe('grown-ups waitlist admin',()=>{
     const csv=await admin('/api/admin/grownups?format=csv');
     expect(csv.headers.get('Content-Type')).toContain('text/csv');
     expect(csv.headers.get('Cache-Control')).toBe('no-store');
-    expect(await csv.text()).toBe("email,lang,src,marketing,created\n'=cmd@example.org,tr,home,0,2026-12-02\nada@example.org,tr,home,0,2026-12-02\n");
+    const lines=(await csv.text()).split('\n');
+    expect(lines[0]).toBe('email,lang,src,marketing,country,held,created,unsubscribe_url,one_click_url');
+    expect(lines.slice(1).map((line)=>line.split(',').slice(0,7).join(','))).toEqual(["'=cmd@example.org,tr,home,0,other,0,2026-12-02",'ada@example.org,tr,home,0,other,0,2026-12-02','']);
     const deleted=await admin('/api/admin/grownups?email=%20ADA%40example.org',{method:'DELETE'});
     expect(await deleted.json()).toEqual({deleted:1});
     expect(await (await admin('/api/admin/grownups?email=ada%40example.org',{method:'DELETE'})).json()).toEqual({deleted:0});
