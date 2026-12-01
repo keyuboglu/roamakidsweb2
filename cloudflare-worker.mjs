@@ -3,6 +3,8 @@ import pg from 'pg';
 import {handlePledgeApi} from './lib/pledges.ts';
 import {handleHostsApi,purgeHostEmails} from './lib/hosts.ts';
 import {handleGrownupsApi,purgeGrownups} from './lib/grownups.ts';
+import {handleEventsApi,purgeEventsList} from './lib/events-list.ts';
+import {handleListsUnsubscribe} from './lib/lists.ts';
 import {ANONYMIZE_LEGACY_ANALYTICS_SQL,EXPIRE_ANONYMOUS_TOTALS_SQL,CLEAR_TOKEN_ATTRIBUTION_SQL} from './lib/analytics-maintenance.ts';
 
 async function maintainPrivacy(connectionString) {
@@ -42,6 +44,11 @@ const cloudflareWorker={
     // "ROAMA for grown-ups" waitlist (roama.tech/grown-ups, Kerem 1 Dec): POST /api/grownups + admin /api/admin/grownups.
     const grownupsResponse=await handleGrownupsApi(request,env);
     if(grownupsResponse)return grownupsResponse;
+    // "Next event" list (roama.tech/events, Kerem 1 Dec): POST /api/events + admin /api/admin/events; token unsubscribe for both lists.
+    const eventsResponse=await handleEventsApi(request,env);
+    if(eventsResponse)return eventsResponse;
+    const unsubscribeResponse=await handleListsUnsubscribe(request,env);
+    if(unsubscribeResponse)return unsubscribeResponse;
     return worker.fetch(request,env,ctx);
   },
   async scheduled(_controller,env,ctx) {
@@ -51,6 +58,8 @@ const cloudflareWorker={
       ctx.waitUntil(purgeHostEmails(env.PLEDGES_DB,new Date()));
       // Grown-ups waitlist: whole list deleted from the retention date on (proposal: after 31 Dec 2027).
       ctx.waitUntil(purgeGrownups(env.PLEDGES_DB,new Date()));
+      // "Next event" list: same proposed latest date (after 31 Dec 2027).
+      ctx.waitUntil(purgeEventsList(env.PLEDGES_DB,new Date()));
     }
     if(env.SKIP_DATABASE_MAINTENANCE==='true')return;
     ctx.waitUntil(maintainPrivacy(env.DATABASE_URL));
