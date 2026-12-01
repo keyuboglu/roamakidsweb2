@@ -2,17 +2,25 @@
  * "ROAMA for grown-ups" waitlist (roama.tech/grown-ups, Kerem 1 Dec 2026). Collected on the WEBSITE only, never in the
  * Kids-category app. Grown-ups opt in themselves; nothing is copied from pledges or any other list.
  *
- * - POST /api/grownups {email, consent:true, lang, src?, token}: allowed origins only (PLEDGE_ALLOWED_ORIGINS), Turnstile,
+ * - POST /api/grownups {email, consent:true, marketing?, lang, src?, token}: allowed origins only (PLEDGE_ALLOWED_ORIGINS), Turnstile,
  *   per-network daily limit (same daily-salted HMAC key and pledge_rate table as pledges/hosts, own key space, rows deleted
  *   after 24 h), email validation (<= 254 chars), consent must be exactly true. No other field is accepted (no name, no age,
  *   nothing about children). The email is stored trimmed + lower-cased; UNIQUE(email). A duplicate gets the SAME 200 answer
  *   as a new entry, so the endpoint cannot be used to find out whether an address is on the list.
- * - Stored: id, email, lang, src (closed vocabulary: home | great-signal | direct | other), created (UTC day). Nothing else.
- *   The email is used only to write ONCE when ROAMA for grown-ups opens; no third-party sending is wired up.
+ * - Stored: id, email, email_hash, lang, src (closed vocabulary: home | great-signal | direct | other), country ('TR' | 'other'),
+ *   marketing (0/1, the separate optional news consent), created (UTC day). Nothing else.
+ *   The email is used only to write ONCE when ROAMA for grown-ups opens (and, only with marketing = 1, for news); no
+ *   third-party sending is wired up.
+ * - Türkiye (evening brief, 1 Dec): when Cloudflare's request.cf.country is "TR" the visitor is never emailed, only counted.
+ *   The email is NOT stored (NULL); only email_hash = HMAC-SHA-256(PLEDGE_HASH_SECRET, "grownups-email:" + normalised email)
+ *   is kept for de-duplication, with lang/src/day/country=TR and marketing = 0. The answer is the same {ok:true}.
+ *   Staging only: GROWNUPS_COUNTRY_TEST_HEADER="true" lets the X-Test-Country header simulate a country (E2E); never set in production.
  * - Admin (header X-Admin-Key = worker secret ADMIN_KEY, >= 32 chars; without it every admin path answers 404):
- *   GET    /api/admin/grownups              -> {total, lang:{..}, src:{..}, days:[{day,count}]} (counts only, no emails)
- *   GET    /api/admin/grownups?format=csv   -> CSV email,lang,src,created (for the one email / a deletion request)
- *   DELETE /api/admin/grownups?email=<addr> -> {deleted:0|1} (deletion requests; same normalisation as the POST)
+ *   GET    /api/admin/grownups              -> {total, country:{TR,other}, lang:{..}, src:{..}, marketing, days:[{day,count}]}
+ *                                               (counts only, no emails)
+ *   GET    /api/admin/grownups?format=csv   -> CSV email,lang,src,marketing,created (rows with an email only; never TR)
+ *   DELETE /api/admin/grownups?email=<addr> -> {deleted:0|1} (deletion requests; same normalisation as the POST; also finds a
+ *                                               TR row by its email_hash)
  * - Retention (PROPOSAL, Kerem decides): delete the list after the one email is sent, at the latest on 31 December 2027.
  *   From GROWNUPS_DELETE_AT on, the daily cron and every waitlist request delete all rows and nothing new is stored.
  */
@@ -26,7 +34,23 @@ export const GROWNUPS_EMAIL_MAX=254;
 export const GROWNUPS_DELETE_AT=Date.parse('2028-01-01T00:00:00Z');
 const EMAIL=/^[^\s@<>()[\]\\,;:"]+@[^\s@<>()[\]\\,;:"]+\.[a-z]{2,}$/i;
 
-export interface GrownupsInput {email:string;lang:string;src:string;token:string}
+export interface GrownupsInput {email:string;lang:string;src:string;token:string;marketing:boolean}
+export interface GrownupsEnv extends HostEnv {GROWNUPS_COUNTRY_TEST_HEADER?:string}
+
+/** Keyed hash of the normalised email (de-duplication without storing the address for Türkiye). */
+export async function grownupsEmailHash(secret:string,email:string):Promise<string> {
+  const encoder=new TextEncoder();
+  const key=await crypto.subtle.importKey('raw',encoder.encode(secret),{name:'HMAC',hash:'SHA-256'},false,['sign']);
+  const signature=await crypto.subtle.sign('HMAC',key,encoder.encode(`grownups-email:${email}`));
+  return [...new Uint8Array(signature)].map((byte)=>byte.toString(16).padStart(2,'0')).join('');
+}
+
+/** 'TR' when Cloudflare says the request comes from Türkiye, else 'other' (only this is stored, never the real country). */
+export function grownupsCountry(request:Request,env:GrownupsEnv):'TR'|'other' {
+  const test=env.GROWNUPS_COUNTRY_TEST_HEADER==='true'?request.headers.get('X-Test-Country'):null;
+  const country=test||(request as Request&{cf?:{country?:string}}).cf?.country||'';
+  return country.toUpperCase()==='TR'?'TR':'other';
+}
 
 /** Trimmed, lower-cased, <= 254 chars, one simple address shape; null when invalid. */
 export function normalizeEmail(value:unknown):string|null {
@@ -44,14 +68,15 @@ export function normalizeGrownupsSource(value:unknown):string {
 export function parseGrownupsBody(body:unknown):{ok:true;value:GrownupsInput}|{ok:false;error:string} {
   if(!body||typeof body!=='object'||Array.isArray(body))return {ok:false,error:'invalid_body'};
   const record=body as Record<string,unknown>;
-  const allowed=new Set(['email','consent','lang','src','token']);
+  const allowed=new Set(['email','consent','marketing','lang','src','token']);
   if(Object.keys(record).some((key)=>!allowed.has(key)))return {ok:false,error:'unexpected_field'};
   const email=normalizeEmail(record.email);
   if(!email)return {ok:false,error:'invalid_email'};
   if(record.consent!==true)return {ok:false,error:'consent_required'};
+  if(record.marketing!==undefined&&typeof record.marketing!=='boolean')return {ok:false,error:'invalid_marketing'};
   if(typeof record.lang!=='string'||!(PLEDGE_LANGS as readonly string[]).includes(record.lang))return {ok:false,error:'invalid_lang'};
   if(typeof record.token!=='string'||!record.token||record.token.length>2048)return {ok:false,error:'missing_token'};
-  return {ok:true,value:{email,lang:record.lang,src:normalizeGrownupsSource(record.src),token:record.token}};
+  return {ok:true,value:{email,lang:record.lang,src:normalizeGrownupsSource(record.src),token:record.token,marketing:record.marketing===true}};
 }
 
 /** Deletes the whole list once the (proposed) retention date has passed. */
@@ -60,15 +85,17 @@ export async function purgeGrownups(db:D1Like,now:Date):Promise<void> {
   await db.prepare('DELETE FROM grownups').run();
 }
 
-export interface GrownupsSummary {total:number;lang:Record<string,number>;src:Record<string,number>;days:Array<{day:string;count:number}>}
+export interface GrownupsSummary {total:number;country:{TR:number;other:number};lang:Record<string,number>;src:Record<string,number>;marketing:number;days:Array<{day:string;count:number}>}
 export async function readGrownupsSummary(db:D1Like):Promise<GrownupsSummary> {
-  const group=async(column:'lang'|'src')=>{
+  const group=async(column:'lang'|'src'|'country')=>{
     const {results}=await db.prepare(`SELECT ${column} AS bucket, COUNT(*) AS count FROM grownups GROUP BY ${column} ORDER BY ${column}`).all<{bucket:string;count:number}>();
     return Object.fromEntries(results.map((row)=>[row.bucket,Number(row.count)]));
   };
   const total=await db.prepare('SELECT COUNT(*) AS n FROM grownups').first<{n:number}>();
   const {results:days}=await db.prepare('SELECT created AS day, COUNT(*) AS count FROM grownups GROUP BY created ORDER BY created').all<{day:string;count:number}>();
-  return {total:Number(total?.n||0),lang:await group('lang'),src:await group('src'),days:days.map((row)=>({day:row.day,count:Number(row.count)}))};
+  const country=await group('country');
+  const marketing=await db.prepare('SELECT COUNT(*) AS n FROM grownups WHERE marketing = 1').first<{n:number}>();
+  return {total:Number(total?.n||0),country:{TR:country.TR||0,other:country.other||0},lang:await group('lang'),src:await group('src'),marketing:Number(marketing?.n||0),days:days.map((row)=>({day:row.day,count:Number(row.count)}))};
 }
 
 /** CSV with a guard against spreadsheet formulas (a cell starting with = + - @ gets a leading apostrophe). */
@@ -77,13 +104,13 @@ const csvCell=(value:string)=>{
   return /[",\n\r]/.test(safe)?`"${safe.replace(/"/g,'""')}"`:safe;
 };
 export async function grownupsCsv(db:D1Like):Promise<string> {
-  const {results}=await db.prepare('SELECT email, lang, src, created FROM grownups ORDER BY created, email').all<{email:string;lang:string;src:string;created:string}>();
-  return `email,lang,src,created\n${results.map((row)=>[row.email,row.lang,row.src,row.created].map(csvCell).join(',')).join('\n')}${results.length?'\n':''}`;
+  const {results}=await db.prepare('SELECT email, lang, src, marketing, created FROM grownups WHERE email IS NOT NULL ORDER BY created, email').all<{email:string;lang:string;src:string;marketing:number;created:string}>();
+  return `email,lang,src,marketing,created\n${results.map((row)=>[row.email,row.lang,row.src,row.marketing?'1':'0',row.created].map(csvCell).join(',')).join('\n')}${results.length?'\n':''}`;
 }
 
 export interface GrownupsDeps {now?:()=>Date;fetcher?:typeof fetch;id?:()=>string}
 
-export async function handleGrownupsApi(request:Request,env:HostEnv,deps:GrownupsDeps={}):Promise<Response|null> {
+export async function handleGrownupsApi(request:Request,env:GrownupsEnv,deps:GrownupsDeps={}):Promise<Response|null> {
   const url=new URL(request.url);
   const path=url.pathname.replace(/\/+$/,'');
   if(path!=='/api/grownups'&&path!=='/api/admin/grownups')return null;
@@ -102,8 +129,10 @@ export async function handleGrownupsApi(request:Request,env:HostEnv,deps:Grownup
     if(request.method==='DELETE') {
       const email=normalizeEmail(url.searchParams.get('email'));
       if(!email)return json({error:'invalid_email'},400,headers);
-      const before=await db.prepare('SELECT COUNT(*) AS n FROM grownups WHERE email = ?').bind(email).first<{n:number}>();
-      await db.prepare('DELETE FROM grownups WHERE email = ?').bind(email).run();
+      if(!env.PLEDGE_HASH_SECRET)return json({error:'unavailable'},503,headers);
+      const hash=await grownupsEmailHash(env.PLEDGE_HASH_SECRET,email);
+      const before=await db.prepare('SELECT COUNT(*) AS n FROM grownups WHERE email = ? OR email_hash = ?').bind(email,hash).first<{n:number}>();
+      await db.prepare('DELETE FROM grownups WHERE email = ? OR email_hash = ?').bind(email,hash).run();
       return json({deleted:Number(before?.n||0)},200,headers);
     }
     return json({error:'method_not_allowed'},405,{...headers,Allow:'GET, DELETE'});
@@ -133,10 +162,13 @@ export async function handleGrownupsApi(request:Request,env:HostEnv,deps:Grownup
     if(!check.success||(expected.length&&!expected.includes(check.hostname||'')))return json({error:'verification_failed'},403,cors);
     await purgeGrownups(db,now);
     if(now.getTime()<GROWNUPS_DELETE_AT) {
-      const {email,lang,src}=parsed.value;
-      // ON CONFLICT DO NOTHING: an address already on the list is not touched and the answer is the same.
-      await db.prepare('INSERT INTO grownups (id, email, lang, src, created) VALUES (?, ?, ?, ?, ?) ON CONFLICT(email) DO NOTHING')
-        .bind(deps.id?deps.id():crypto.randomUUID(),email,lang,src,now.toISOString().slice(0,10)).run();
+      const {email,lang,src,marketing}=parsed.value;
+      const country=grownupsCountry(request,env);
+      const hash=await grownupsEmailHash(env.PLEDGE_HASH_SECRET,email);
+      // Türkiye: never emailed, only counted -> the address itself is not stored (NULL), marketing is not recorded.
+      // ON CONFLICT DO NOTHING (email or email_hash): an address already on the list is not touched and the answer is the same.
+      await db.prepare('INSERT INTO grownups (id, email, email_hash, lang, src, country, marketing, created) VALUES (?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT DO NOTHING')
+        .bind(deps.id?deps.id():crypto.randomUUID(),country==='TR'?null:email,hash,lang,src,country,country==='TR'?0:marketing?1:0,now.toISOString().slice(0,10)).run();
     }
     return json({ok:true},200,cors);
   } catch(error) {
