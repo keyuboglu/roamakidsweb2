@@ -28,8 +28,8 @@ const turnstile=vi.fn();
 const fetcher=(async(url:string|URL|Request,init?:RequestInit)=>turnstile(String(url),init)) as typeof fetch;
 const day=(value:string)=>()=>new Date(value);
 const valid={email:'Ada@Example.org',consent:true,lang:'en',src:'great-signal',token:'tok'};
-const post=(body:unknown,{ip='203.0.113.5',now=day('2026-12-02T10:00:00Z'),origin=ORIGIN,country=''}={},path='/api/events')=>
-  (path==='/api/events'?handleEventsApi:handleGrownupsApi)(new Request(`https://staging.example${path}`,{
+const post=(body:unknown,{ip='203.0.113.5',now=day('2026-12-02T10:00:00Z'),origin=ORIGIN,country=''}={},path='/api/lists/events')=>
+  (path==='/api/lists/events'?handleEventsApi:handleGrownupsApi)(new Request(`https://staging.example${path}`,{
     method:'POST',body:JSON.stringify(body),headers:{'Content-Type':'application/json',Origin:origin,'CF-Connecting-IP':ip,...(country?{'X-Test-Country':country}:{})},
   }),env,{now,fetcher,id:()=>`e${++ids}`}) as Promise<Response>;
 const admin=(path:string,init:RequestInit={},key=ADMIN,now=day('2026-12-02T10:00:00Z'))=>handleEventsApi(new Request(`https://staging.example${path}`,{...init,headers:{'X-Admin-Key':key}}),env,{now}) as Promise<Response>;
@@ -109,30 +109,30 @@ describe('"next event" list sign-up',()=>{
     await post({...valid,email:'b@example.org',lang:'de'},{ip:'10.0.0.2'});
     expect(rows().map((row)=>[row.email,row.country,row.send_hold])).toEqual([['ada@example.org','TR','iys'],['b@example.org','other',null]]);
     const header='email,lang,src,country,held,created,unsubscribe_url,one_click_url';
-    const csv=(await (await admin('/api/admin/events?format=csv')).text()).split('\n');
+    const csv=(await (await admin('/api/admin/lists/events?format=csv')).text()).split('\n');
     expect(csv[0]).toBe(header);
     expect(csv.slice(1,-1).map((line)=>line.split(',')[0])).toEqual(['b@example.org']);
-    const all=(await (await admin('/api/admin/events?format=csv&include_held=1')).text()).split('\n');
+    const all=(await (await admin('/api/admin/lists/events?format=csv&include_held=1')).text()).split('\n');
     expect(all.slice(1,-1).map((line)=>line.split(',').slice(0,6).join(','))).toEqual(['ada@example.org,en,great-signal,TR,1,2026-12-02','b@example.org,de,great-signal,other,0,2026-12-02']);
-    expect(await (await admin('/api/admin/events')).json()).toEqual({list:'events',total:2,country:{TR:1,other:1},held:1,sendable:1,countedOnly:0,iysReady:false,
+    expect(await (await admin('/api/admin/lists/events')).json()).toEqual({list:'events',total:2,country:{TR:1,other:1},held:1,sendable:1,countedOnly:0,iysReady:false,
       lang:{de:1,en:1},src:{'great-signal':2},days:[{day:'2026-12-02',count:2}]});
     env.IYS_READY='true';
-    expect((await (await admin('/api/admin/events?format=csv')).text()).split('\n').slice(1,-1).map((line)=>line.split(',').slice(0,5).join(','))).toEqual(['ada@example.org,en,great-signal,TR,0','b@example.org,de,great-signal,other,0']);
+    expect((await (await admin('/api/admin/lists/events?format=csv')).text()).split('\n').slice(1,-1).map((line)=>line.split(',').slice(0,5).join(','))).toEqual(['ada@example.org,en,great-signal,TR,0','b@example.org,de,great-signal,other,0']);
   });
 
   it('admin: 404 without the right key, counts carry no emails, DELETE removes one address, 405 otherwise',async()=>{
-    expect((await admin('/api/admin/events',{},'wrong-key-wrong-key-wrong-key-wrong')).status).toBe(404);
+    expect((await admin('/api/admin/lists/events',{},'wrong-key-wrong-key-wrong-key-wrong')).status).toBe(404);
     await post(valid);
-    expect(JSON.stringify(await (await admin('/api/admin/events')).json())).not.toContain('@');
-    expect(await (await admin('/api/admin/events?email=%20ADA%40example.org',{method:'DELETE'})).json()).toEqual({deleted:1});
-    expect(await (await admin('/api/admin/events?email=ada%40example.org',{method:'DELETE'})).json()).toEqual({deleted:0});
-    expect((await admin('/api/admin/events',{method:'POST'})).status).toBe(405);
+    expect(JSON.stringify(await (await admin('/api/admin/lists/events')).json())).not.toContain('@');
+    expect(await (await admin('/api/admin/lists/events?email=%20ADA%40example.org',{method:'DELETE'})).json()).toEqual({deleted:1});
+    expect(await (await admin('/api/admin/lists/events?email=ada%40example.org',{method:'DELETE'})).json()).toEqual({deleted:0});
+    expect((await admin('/api/admin/lists/events',{method:'POST'})).status).toBe(405);
     expect(await handleEventsApi(new Request('https://staging.example/api/grownups'),env)).toBeNull();
   });
 
   it('deletes the whole list from the proposed retention date (after 31 Dec 2027)',async()=>{
     await post(valid);
-    await admin('/api/admin/events',{},ADMIN,day('2028-01-01T00:00:00Z'));
+    await admin('/api/admin/lists/events',{},ADMIN,day('2028-01-01T00:00:00Z'));
     expect(rows()).toEqual([]);
   });
 });
@@ -142,7 +142,7 @@ describe('token unsubscribe (both lists)',()=>{
     await post(valid);
     await post({...valid,email:'b@example.org'},{ip:'10.0.0.2'});
     await post(valid,{ip:'10.0.0.3'},'/api/grownups');
-    const line=(await (await admin('/api/admin/events?format=csv')).text()).split('\n')[1].split(',');
+    const line=(await (await admin('/api/admin/lists/events?format=csv')).text()).split('\n')[1].split(',');
     const page=new URL(line[6]);
     expect(page.origin+page.pathname).toBe('https://roama.tech/unsubscribe');
     expect(Object.fromEntries(page.searchParams)).toEqual({list:'events',e:'ada@example.org',t:await unsubscribeToken(SECRET,'events','ada@example.org'),hl:'en'});
@@ -177,6 +177,23 @@ describe('token unsubscribe (both lists)',()=>{
     expect((await json({list:'other',e:'ada@example.org',t:await unsubscribeToken(SECRET,'events','ada@example.org')})).status).toBe(400);
     expect((await json({list:'events',e:'ada@example.org'})).status).toBe(400);
     expect(rows()).toHaveLength(1);
-    expect(await handleListsUnsubscribe(new Request('https://staging.example/api/events'),env)).toBeNull();
+    expect(await handleListsUnsubscribe(new Request('https://staging.example/api/lists/events'),env)).toBeNull();
+  });
+});
+
+// Regression (1 Dec production rollback): /api/events is the Signal Quest anonymous analytics route (app/api/events).
+// The lists must never claim it, or campaign analytics break.
+describe('route ownership',()=>{
+  it('leaves /api/events and /api/admin/events to Next.js',async()=>{
+    const env={} as ListsEnv;
+    for(const path of ['/api/events','/api/admin/events']) {
+      for(const method of ['GET','POST','OPTIONS']) {
+        const request=new Request(`https://signalquest.roama.tech${path}`,{method,headers:{'Content-Type':'application/json'},body:method==='POST'?'{}':undefined});
+        expect(await handleEventsApi(request,env as never)).toBeNull();
+        expect(await handleGrownupsApi(request,env as never)).toBeNull();
+        expect(await handleListsUnsubscribe(request,env)).toBeNull();
+      }
+    }
+    expect(LIST_CONFIGS.events.path).toBe('/api/lists/events');
   });
 });

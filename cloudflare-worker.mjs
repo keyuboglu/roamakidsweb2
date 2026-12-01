@@ -44,7 +44,7 @@ const cloudflareWorker={
     // "ROAMA for grown-ups" waitlist (roama.tech/grown-ups, Kerem 1 Dec): POST /api/grownups + admin /api/admin/grownups.
     const grownupsResponse=await handleGrownupsApi(request,env);
     if(grownupsResponse)return grownupsResponse;
-    // "Next event" list (roama.tech/events, Kerem 1 Dec): POST /api/events + admin /api/admin/events; token unsubscribe for both lists.
+    // "Next event" list (roama.tech/events, Kerem 1 Dec): POST /api/lists/events + admin /api/admin/lists/events (/api/events stays the analytics route); token unsubscribe for both lists.
     const eventsResponse=await handleEventsApi(request,env);
     if(eventsResponse)return eventsResponse;
     const unsubscribeResponse=await handleListsUnsubscribe(request,env);

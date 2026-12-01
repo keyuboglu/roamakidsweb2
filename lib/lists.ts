@@ -6,7 +6,7 @@
  * Lists (LIST_CONFIGS):
  * - grownups: "ROAMA for grown-ups" waitlist (roama.tech/grown-ups). POST /api/grownups, admin /api/admin/grownups.
  *   Extra field: marketing (separate, optional, unchecked-by-default news consent).
- * - events:   "next event" list (roama.tech/events, Kerem 1 Dec). POST /api/events, admin /api/admin/events.
+ * - events:   "next event" list (roama.tech/events, Kerem 1 Dec). POST /api/lists/events, admin /api/admin/lists/events (NOT /api/events: that is the Signal Quest anonymous analytics route).
  *
  * POST {email, consent:true, lang, src?, token[, marketing]}: allowed origins only (PLEDGE_ALLOWED_ORIGINS), Turnstile,
  * per-network daily limit (same daily-salted HMAC key and pledge_rate table as pledges/hosts, own key space per list, rows
@@ -59,7 +59,7 @@ export const LISTS_EMAIL_MAX=254;
 const END_2027=Date.parse('2028-01-01T00:00:00Z');
 export const LIST_CONFIGS:Record<ListName,ListConfig>={
   grownups:{name:'grownups',table:'grownups',path:'/api/grownups',adminPath:'/api/admin/grownups',sources:['home','great-signal','direct'],marketing:true,rateLimitPerDay:5,deleteAt:END_2027,csvFile:'grownups-waitlist.csv'},
-  events:{name:'events',table:'events_list',path:'/api/events',adminPath:'/api/admin/events',sources:['home','great-signal','pledge','direct'],marketing:false,rateLimitPerDay:5,deleteAt:END_2027,csvFile:'events-list.csv'},
+  events:{name:'events',table:'events_list',path:'/api/lists/events',adminPath:'/api/admin/lists/events',sources:['home','great-signal','pledge','direct'],marketing:false,rateLimitPerDay:5,deleteAt:END_2027,csvFile:'events-list.csv'},
 };
 export const LIST_NAMES=Object.keys(LIST_CONFIGS) as ListName[];
 export const UNSUBSCRIBE_PATH='/api/lists/unsubscribe';

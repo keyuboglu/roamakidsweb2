@@ -21,7 +21,7 @@ esac
 KEYFILE="$HOME/.config/roama/signal-quest-$ENV-admin-key"
 [ -r "$KEYFILE" ] || { echo "missing $KEYFILE" >&2; exit 1; }
 for LIST in $LISTS; do
-  { printf 'X-Admin-Key: '; tr -d '\n' < "$KEYFILE"; printf '\n'; } | curl -sf -H @- "$BASE/api/admin/$LIST" \
+  { printf 'X-Admin-Key: '; tr -d '\n' < "$KEYFILE"; printf '\n'; } | curl -sf -H @- "$BASE/api/admin/$( [ "$LIST" = events ] && echo lists/events || echo "$LIST" )" \
     | node -e 'let s="";process.stdin.on("data",(d)=>s+=d).on("end",()=>{const r=JSON.parse(s);const n=(v)=>Number.isFinite(v)?v:0;
         const name={grownups:"grown-ups waitlist",events:"next-event list"}[process.argv[1]];
         console.log(`${name} (${process.argv[2]}): ${n(r.total)}`);
