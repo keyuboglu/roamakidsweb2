@@ -31,6 +31,14 @@ An adult-organized, one-time ROAMA Kids campaign built with Next.js, TypeScript,
 
 - `POST /api/hosts` `{name, type, city, country, website?, email, lang, token}`: organisations only. Turnstile, 5 entries per
   network per day, plain-text validation (length limits, control characters removed, website http/https only). Status `pending`.
+  `type` is optional (host kit page, 1 Dec: name, city, country, email only; missing type = `other`).
+- Host kit (1 Dec): every registration gets its own invite code, generated in the worker and returned as `leadCode`
+  (`{ok:true, status:"pending", leadCode:"lead-rock-club-k3p7"}`): ASCII slug of the organisation name (≤ 16) + `-` + 4 random
+  base32 chars, `^lead-[a-z0-9-]+$`, ≤ 30 chars, unique (UNIQUE index, retried on collision), never derived from the email.
+  Stored in `hosts.lead_code` (migration `d1/pledges/0004_host_lead_code.sql`; **apply before deploying this code**, the
+  INSERT needs the column) and shown in the admin host list. The page turns it into
+  `roama.tech[/<lang>]/great-signal?src=lead-<code>` + a personal poster QR. `src=host` (the generic poster QR) and
+  `src=lead-*` are counted per source (admin breakdown and daily report only).
 - `GET /api/hosts` → `{total, hosts:[{name, type, city, country}]}` with **approved** entries only, and `{total:null, hosts:[]}`
   until at least 10 are approved. The contact email and website are never public.
 - Contact emails are used only for one thank-you and are **deleted on 31 January 2027** (Kerem, 30 Nov 2026): the daily cron

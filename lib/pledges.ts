@@ -20,6 +20,8 @@ const SOCIAL_LANGS=['en','tr','es','pt','de','fr'];
 /** Closed source vocabulary. Missing src = "direct"; anything else that is not listed = "other". Free text is never stored. */
 export const PLEDGE_SOURCES:readonly string[]=Object.freeze([
   'direct','other','chain','pledge-share','ics','press','gs-live','home-band',
+  // Host kit (1 Dec): the generic QR on the printed host poster and guide (roama.tech/great-signal?src=host).
+  'host',
   ...SOCIAL_LANGS.map((lang)=>`tiktok-${lang}`),
   ...SOCIAL_LANGS.map((lang)=>`ig-${lang}`),
   ...SOCIAL_LANGS.map((lang)=>`wa-${lang}`),
