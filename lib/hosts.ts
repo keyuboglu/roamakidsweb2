@@ -18,7 +18,7 @@
  * - Contact emails are deleted on 31 January 2027 (Kerem, 30 Nov 2026): the daily cron and every host request after
  *   that date set contact_email to NULL (purgeHostEmails).
  */
-import {PLEDGE_COUNTRIES,PLEDGE_LANGS,PUBLIC_READ,dailyNetworkKey,hitRateLimit,json,originAllowed,readBreakdown,readDaily,dailyCsv,verifyTurnstile,type D1Like,type PledgeEnv} from './pledges';
+import {PLEDGE_COUNTRIES,PLEDGE_LANGS,PUBLIC_READ,dailyNetworkKey,hitRateLimit,json,originAllowed,readBreakdown,readDaily,dailyCsv,readUtm,utmCsv,verifyTurnstile,type D1Like,type PledgeEnv} from './pledges';
 
 export const HOST_TYPES=['school','library','municipality','club','other'] as const;
 export const HOSTS_MIN_PUBLIC=10;
@@ -128,7 +128,7 @@ export const LEAD_CODE_ATTEMPTS=6;
 export async function handleHostsApi(request:Request,env:HostEnv,deps:HostDeps={}):Promise<Response|null> {
   const url=new URL(request.url);
   const path=url.pathname.replace(/\/+$/,'');
-  if(!['/api/hosts','/api/admin/hosts','/api/admin/pledges','/api/admin/pledges/daily'].includes(path))return null;
+  if(!['/api/hosts','/api/admin/hosts','/api/admin/pledges','/api/admin/pledges/daily','/api/admin/pledges/utm'].includes(path))return null;
   const now=deps.now?deps.now():new Date();
   const db=env.PLEDGES_DB;
 
@@ -142,6 +142,13 @@ export async function handleHostsApi(request:Request,env:HostEnv,deps:HostDeps={
     if(path==='/api/admin/pledges/daily'&&request.method==='GET') {
       const rows=await readDaily(db,{from:url.searchParams.get('from'),to:url.searchParams.get('to'),prefix:url.searchParams.get('prefix')});
       if(url.searchParams.get('format')==='csv')return new Response(dailyCsv(rows),{status:200,headers:{...headers,'Content-Type':'text/csv; charset=utf-8'}});
+      return json({rows},200,headers);
+    }
+    // UTM report (Kerem 2 Dec): UTC day x utm_source x utm_campaign x country, counts only. ?from=&to=YYYY-MM-DD,
+    // ?source=meta&campaign=gs-latam (exact normalised values), ?format=csv. Same admin key as the daily report.
+    if(path==='/api/admin/pledges/utm'&&request.method==='GET') {
+      const rows=await readUtm(db,{from:url.searchParams.get('from'),to:url.searchParams.get('to'),source:url.searchParams.get('source'),campaign:url.searchParams.get('campaign')});
+      if(url.searchParams.get('format')==='csv')return new Response(utmCsv(rows),{status:200,headers:{...headers,'Content-Type':'text/csv; charset=utf-8'}});
       return json({rows},200,headers);
     }
     if(path==='/api/admin/hosts'&&request.method==='GET') {

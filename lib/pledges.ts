@@ -75,7 +75,22 @@ export interface PledgeEnv {
   TURNSTILE_EXPECTED_HOSTNAMES?:string;
 }
 
-export interface PledgeInput {country:string;lang:PledgeLang;src:string;token:string}
+export interface PledgeInput {country:string;lang:PledgeLang;src:string;utmSource:string;utmCampaign:string;token:string}
+
+/**
+ * utm_source / utm_campaign (Kerem 2 Dec): optional, for the admin-only UTM report (pledge_utm, migration 0009).
+ * Trimmed and lower-cased; at most UTM_MAX characters of [a-z0-9._-]. Missing or empty = "none"; anything else
+ * (too long, other characters, not a string) = "other". The raw text is never stored.
+ */
+export const UTM_MAX=40;
+export const UTM_PATTERN=/^[a-z0-9._-]+$/;
+export function normalizeUtm(value:unknown):string {
+  if(value===undefined||value===null)return 'none';
+  if(typeof value!=='string')return 'other';
+  const text=value.trim().toLowerCase();
+  if(text==='')return 'none';
+  return text.length<=UTM_MAX&&UTM_PATTERN.test(text)?text:'other';
+}
 
 export function normalizeSource(value:unknown):string {
   if(value===undefined||value===null||value==='')return 'direct';
@@ -96,13 +111,14 @@ export function normalizeCountry(value:unknown):string|null {
 export function parsePledgeBody(body:unknown):{ok:true;value:PledgeInput}|{ok:false;error:string} {
   if(!body||typeof body!=='object'||Array.isArray(body))return {ok:false,error:'invalid_body'};
   const record=body as Record<string,unknown>;
-  const allowed=new Set(['country','lang','src','token']);
+  const allowed=new Set(['country','lang','src','token','utm_source','utm_campaign']);
   if(Object.keys(record).some((key)=>!allowed.has(key)))return {ok:false,error:'unexpected_field'};
   if(typeof record.lang!=='string'||!(PLEDGE_LANGS as readonly string[]).includes(record.lang))return {ok:false,error:'invalid_lang'};
   const country=normalizeCountry(record.country);
   if(country===null)return {ok:false,error:'invalid_country'};
   if(typeof record.token!=='string'||record.token.length<1||record.token.length>2048)return {ok:false,error:'missing_token'};
-  return {ok:true,value:{country,lang:record.lang as PledgeLang,src:normalizeSource(record.src),token:record.token}};
+  return {ok:true,value:{country,lang:record.lang as PledgeLang,src:normalizeSource(record.src),
+    utmSource:normalizeUtm(record.utm_source),utmCampaign:normalizeUtm(record.utm_campaign),token:record.token}};
 }
 
 const encoder=new TextEncoder();
@@ -146,7 +162,8 @@ export async function hitRateLimit(db:D1Like,key:string,now:Date,limit=PLEDGE_RA
   return Number(row?.count||0)<=limit;
 }
 
-export async function recordPledge(db:D1Like,input:Pick<PledgeInput,'country'|'lang'|'src'>,now:Date):Promise<void> {
+export async function recordPledge(db:D1Like,input:Pick<PledgeInput,'country'|'lang'|'src'>&Partial<Pick<PledgeInput,'utmSource'|'utmCampaign'>>,now:Date):Promise<void> {
+  const day=now.toISOString().slice(0,10);
   const upsert='INSERT INTO pledge_counts (dimension, bucket, count) VALUES (?, ?, 1) ON CONFLICT(dimension, bucket) DO UPDATE SET count = count + 1';
   await db.batch([
     db.prepare(upsert).bind('total','all'),
@@ -155,7 +172,10 @@ export async function recordPledge(db:D1Like,input:Pick<PledgeInput,'country'|'l
     db.prepare(upsert).bind('src',input.src),
     // Daily report (admin only): UTC day x source x country, counts only.
     db.prepare('INSERT INTO pledge_daily (day, src, country, count) VALUES (?, ?, ?, 1) ON CONFLICT(day, src, country) DO UPDATE SET count = count + 1')
-      .bind(now.toISOString().slice(0,10),input.src,input.country),
+      .bind(day,input.src,input.country),
+    // UTM report (admin only, 2 Dec): UTC day x utm_source x utm_campaign x country, counts only (migration 0009).
+    db.prepare('INSERT INTO pledge_utm (day, utm_source, utm_campaign, country, count) VALUES (?, ?, ?, ?, 1) ON CONFLICT(day, utm_source, utm_campaign, country) DO UPDATE SET count = count + 1')
+      .bind(day,normalizeUtm(input.utmSource),normalizeUtm(input.utmCampaign),input.country),
     db.prepare('INSERT INTO pledge_meta (id, updated) VALUES (1, ?) ON CONFLICT(id) DO UPDATE SET updated = excluded.updated').bind(now.toISOString()),
   ]);
 }
@@ -203,6 +223,22 @@ export async function readDaily(db:D1Like,opts:{from?:string|null;to?:string|nul
 }
 export function dailyCsv(rows:DailyRow[]):string {
   return ['day,src,country,count',...rows.map((row)=>`${row.day},${row.src},${row.country},${row.count}`)].join('\n')+'\n';
+}
+
+export interface UtmRow {day:string;utm_source:string;utm_campaign:string;country:string;count:number}
+/** Admin-only UTM report rows. `source` / `campaign` are exact (normalised) values; an invalid filter is ignored. */
+export async function readUtm(db:D1Like,opts:{from?:string|null;to?:string|null;source?:string|null;campaign?:string|null}={}):Promise<UtmRow[]> {
+  const from=opts.from&&DAY.test(opts.from)?opts.from:'0000-00-00';
+  const to=opts.to&&DAY.test(opts.to)?opts.to:'9999-99-99';
+  const exact=(value?:string|null)=>(value&&value.length<=UTM_MAX&&UTM_PATTERN.test(value)?value:null);
+  const source=exact(opts.source);
+  const campaign=exact(opts.campaign);
+  const {results}=await db.prepare('SELECT day, utm_source, utm_campaign, country, count FROM pledge_utm WHERE day >= ? AND day <= ? AND (? IS NULL OR utm_source = ?) AND (? IS NULL OR utm_campaign = ?) ORDER BY day, utm_source, utm_campaign, country')
+    .bind(from,to,source,source,campaign,campaign).all<UtmRow>();
+  return results.map((row)=>({day:row.day,utm_source:row.utm_source,utm_campaign:row.utm_campaign,country:row.country,count:Number(row.count)}));
+}
+export function utmCsv(rows:UtmRow[]):string {
+  return ['day,utm_source,utm_campaign,country,count',...rows.map((row)=>`${row.day},${row.utm_source},${row.utm_campaign},${row.country},${row.count}`)].join('\n')+'\n';
 }
 
 export async function readBreakdown(db:D1Like):Promise<Record<string,Record<string,number>>> {
