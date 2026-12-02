@@ -83,11 +83,12 @@ export const listEmailHash=(secret:string,list:ListName,email:string)=>hmac(secr
 /** Unsubscribe token: HMAC of list + normalised email (32 hex chars = 128 bits), no login needed. */
 export const unsubscribeToken=async(secret:string,list:ListName,email:string)=>(await hmac(secret,`unsubscribe:${list}:${email}`)).slice(0,32);
 
-/** 'TR' when Cloudflare says the request comes from Türkiye, else 'other' (only this is stored, never the real country). */
-export function listCountry(request:Request,env:ListsEnv):'TR'|'other' {
+/** 'TR' (Türkiye) or 'CA' (Canada, Kerem 3 Dec) from Cloudflare, else 'other' (only this is stored, never the real country). */
+export function listCountry(request:Request,env:ListsEnv):'TR'|'CA'|'other' {
   const test=env.GROWNUPS_COUNTRY_TEST_HEADER==='true'?request.headers.get('X-Test-Country'):null;
   const country=test||(request as Request&{cf?:{country?:string}}).cf?.country||'';
-  return country.toUpperCase()==='TR'?'TR':'other';
+  const upper=country.toUpperCase();
+  return upper==='TR'?'TR':upper==='CA'?'CA':'other';
 }
 
 /** True once Kerem has completed İYS and set IYS_READY=true: rows held for İYS are then sendable. */
@@ -127,10 +128,12 @@ export async function purgeList(list:ListConfig,db:D1Like,now:Date):Promise<void
 }
 
 /** SQL condition for rows that must not be sent to yet (İYS pending). */
-const heldSql=(env:ListsEnv)=>iysReady(env)?'0':'send_hold IS NOT NULL';
+// İYS rows are released by IYS_READY=true; Canada rows ('casl', Kerem 3 Dec: "we keep your email but send nothing for now")
+// stay held until a separate decision (no env switch yet).
+const heldSql=(env:ListsEnv)=>iysReady(env)?"(send_hold IS NOT NULL AND send_hold <> 'iys')":'send_hold IS NOT NULL';
 
 export interface ListSummary {
-  list:ListName;total:number;country:{TR:number;other:number};
+  list:ListName;total:number;country:{TR:number;CA:number;other:number};
   /** Rows stored with an email but not sendable yet (İYS pending); 0 once IYS_READY=true. */
   held:number;
   /** Rows with an email that the default CSV exports. */
@@ -149,7 +152,7 @@ export async function readListSummary(list:ListConfig,db:D1Like,env:ListsEnv):Pr
   const {results:days}=await db.prepare(`SELECT created AS day, COUNT(*) AS count FROM ${t} GROUP BY created ORDER BY created`).all<{day:string;count:number}>();
   const country=await group('country');
   const summary:ListSummary={
-    list:list.name,total:await count('1'),country:{TR:country.TR||0,other:country.other||0},
+    list:list.name,total:await count('1'),country:{TR:country.TR||0,CA:country.CA||0,other:country.other||0},
     held:await count(`email IS NOT NULL AND ${heldSql(env)}`),sendable:await count(`email IS NOT NULL AND NOT (${heldSql(env)})`),
     countedOnly:await count('email IS NULL'),iysReady:iysReady(env),lang:await group('lang'),src:await group('src'),
     days:days.map((row)=>({day:row.day,count:Number(row.count)})),
@@ -245,7 +248,8 @@ export async function handleListApi(list:ListConfig,request:Request,env:ListsEnv
       const country=listCountry(request,env);
       const hash=await listEmailHash(env.PLEDGE_HASH_SECRET,list.name,email);
       // Türkiye: stored with the consent, but held for İYS (never exported for sending until IYS_READY=true).
-      const hold=country==='TR'?'iys':null;
+      // Canada: stored with the consent, held ('casl'); nothing is sent for now (Kerem 3 Dec).
+      const hold=country==='TR'?'iys':country==='CA'?'casl':null;
       const id=deps.id?deps.id():crypto.randomUUID();
       const day=now.toISOString().slice(0,10);
       // ON CONFLICT DO NOTHING (email or email_hash): an address already on the list is not touched and the answer is the same.

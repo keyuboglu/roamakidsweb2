@@ -25,7 +25,7 @@ for LIST in $LISTS; do
     | node -e 'let s="";process.stdin.on("data",(d)=>s+=d).on("end",()=>{const r=JSON.parse(s);const n=(v)=>Number.isFinite(v)?v:0;
         const name={grownups:"grown-ups waitlist",events:"next-event list"}[process.argv[1]];
         console.log(`${name} (${process.argv[2]}): ${n(r.total)}`);
-        console.log(`  by country:  TR ${n(r.country&&r.country.TR)}, other ${n(r.country&&r.country.other)}`);
+        console.log(`  by country:  TR ${n(r.country&&r.country.TR)}, CA ${n(r.country&&r.country.CA)}, other ${n(r.country&&r.country.other)}`);
         console.log(`  held (İYS):  ${n(r.held)}${r.iysReady?" (IYS_READY=true)":""} · sendable ${n(r.sendable)} · counted only ${n(r.countedOnly)}`);
         console.log(`  by language: ${Object.entries(r.lang||{}).map(([k,v])=>`${k} ${v}`).join(", ")||"-"}`);
         console.log(`  by source:   ${Object.entries(r.src||{}).map(([k,v])=>`${k} ${v}`).join(", ")||"-"}`);

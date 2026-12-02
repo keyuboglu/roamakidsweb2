@@ -184,7 +184,7 @@ describe('grown-ups waitlist admin',()=>{
     await post({...valid,email:'b@example.org',lang:'en',src:'great-signal'},{ip:'10.0.0.2'});
     await post({...valid,email:'c@example.org',lang:'en',src:undefined},{ip:'10.0.0.3',now:day('2026-12-03T09:00:00Z'),country:'TR'});
     const summary=await (await admin('/api/admin/grownups')).json();
-    expect(summary).toEqual({list:'grownups',total:3,country:{TR:1,other:2},held:1,sendable:2,countedOnly:0,iysReady:false,lang:{en:2,tr:1},src:{direct:1,'great-signal':1,home:1},marketing:1,days:[{day:'2026-12-02',count:2},{day:'2026-12-03',count:1}]});
+    expect(summary).toEqual({list:'grownups',total:3,country:{TR:1,CA:0,other:2},held:1,sendable:2,countedOnly:0,iysReady:false,lang:{en:2,tr:1},src:{direct:1,'great-signal':1,home:1},marketing:1,days:[{day:'2026-12-02',count:2},{day:'2026-12-03',count:1}]});
     expect(JSON.stringify(summary)).not.toContain('@');
   });
 

@@ -114,10 +114,21 @@ describe('"next event" list sign-up',()=>{
     expect(csv.slice(1,-1).map((line)=>line.split(',')[0])).toEqual(['b@example.org']);
     const all=(await (await admin('/api/admin/lists/events?format=csv&include_held=1')).text()).split('\n');
     expect(all.slice(1,-1).map((line)=>line.split(',').slice(0,6).join(','))).toEqual(['ada@example.org,en,great-signal,TR,1,2026-12-02','b@example.org,de,great-signal,other,0,2026-12-02']);
-    expect(await (await admin('/api/admin/lists/events')).json()).toEqual({list:'events',total:2,country:{TR:1,other:1},held:1,sendable:1,countedOnly:0,iysReady:false,
+    expect(await (await admin('/api/admin/lists/events')).json()).toEqual({list:'events',total:2,country:{TR:1,CA:0,other:1},held:1,sendable:1,countedOnly:0,iysReady:false,
       lang:{de:1,en:1},src:{'great-signal':2},days:[{day:'2026-12-02',count:2}]});
     env.IYS_READY='true';
     expect((await (await admin('/api/admin/lists/events?format=csv')).text()).split('\n').slice(1,-1).map((line)=>line.split(',').slice(0,5).join(','))).toEqual(['ada@example.org,en,great-signal,TR,0','b@example.org,de,great-signal,other,0']);
+  });
+
+  it('Canada (Kerem 3 Dec): stores the email with send_hold=casl, never exported for sending, IYS_READY does not release it',async()=>{
+    env.GROWNUPS_COUNTRY_TEST_HEADER='true';
+    await post(valid,{country:'CA'});
+    await post({...valid,email:'t@example.org'},{country:'TR',ip:'10.0.0.2'});
+    expect(rows().map((row)=>[row.email,row.country,row.send_hold])).toEqual([['ada@example.org','CA','casl'],['t@example.org','TR','iys']]);
+    expect(await (await admin('/api/admin/lists/events')).json()).toMatchObject({country:{TR:1,CA:1,other:0},held:2,sendable:0});
+    env.IYS_READY='true';
+    expect(await (await admin('/api/admin/lists/events')).json()).toMatchObject({held:1,sendable:1});
+    expect((await (await admin('/api/admin/lists/events?format=csv')).text()).split('\n').slice(1,-1).map((line)=>line.split(',')[0])).toEqual(['t@example.org']);
   });
 
   it('admin: 404 without the right key, counts carry no emails, DELETE removes one address, 405 otherwise',async()=>{
