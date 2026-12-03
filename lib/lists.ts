@@ -31,6 +31,8 @@
  * JSON body (the roama.tech/unsubscribe page) or as query parameters (RFC 8058 one-click "List-Unsubscribe-Post"). A valid
  * token deletes that address from that list only; the answer is {ok:true} whether or not it was on the list.
  * The CSV carries both links per row (unsubscribe_url for the email body, one_click_url for the List-Unsubscribe header).
+ * list=prereg (monthly event pre-registration, lib/prereg.ts, Kerem 3 Dec): same token scheme over "prereg" + email; a valid
+ * token deletes that address from EVERY pre-registered event (the token names no event, so one link always stops all mail).
  *
  * Retention (PROPOSAL, Kerem decides): grown-ups as before (after the one email, at the latest 31 Dec 2027); events until
  * unsubscribe, at the latest 31 Dec 2027. From the date on, the daily cron and every request delete all rows of that list.
@@ -39,6 +41,9 @@ import {PLEDGE_LANGS,dailyNetworkKey,hitRateLimit,json,originAllowed,verifyTurns
 import {adminAllowed,type HostEnv} from './hosts';
 
 export type ListName='grownups'|'events';
+/** Names an unsubscribe token can cover: the two lists plus the monthly event pre-registration (lib/prereg.ts, Kerem 3 Dec). */
+export type TokenListName=ListName|'prereg';
+export const PREREG_LIST='prereg';
 export interface ListConfig {
   name:ListName;
   /** D1 table (fixed strings, never user input). */
@@ -79,9 +84,9 @@ async function hmac(secret:string,message:string):Promise<string> {
 }
 
 /** Keyed hash of the normalised email, per list (de-duplication; finds counted-only rows on deletion). */
-export const listEmailHash=(secret:string,list:ListName,email:string)=>hmac(secret,`${list}-email:${email}`);
+export const listEmailHash=(secret:string,list:TokenListName,email:string)=>hmac(secret,`${list}-email:${email}`);
 /** Unsubscribe token: HMAC of list + normalised email (32 hex chars = 128 bits), no login needed. */
-export const unsubscribeToken=async(secret:string,list:ListName,email:string)=>(await hmac(secret,`unsubscribe:${list}:${email}`)).slice(0,32);
+export const unsubscribeToken=async(secret:string,list:TokenListName,email:string)=>(await hmac(secret,`unsubscribe:${list}:${email}`)).slice(0,32);
 
 /** 'TR' (Türkiye) or 'CA' (Canada, Kerem 3 Dec) from Cloudflare, else 'other' (only this is stored, never the real country). */
 export function listCountry(request:Request,env:ListsEnv):'TR'|'CA'|'other' {
@@ -168,7 +173,7 @@ export const csvCell=(value:string)=>{
 };
 
 /** Both unsubscribe links for one address: the roama.tech page (email body) and the worker one-click URL (header). */
-export async function unsubscribeLinks(list:ListName,email:string,lang:string,secret:string,env:ListsEnv,workerOrigin:string) {
+export async function unsubscribeLinks(list:TokenListName,email:string,lang:string,secret:string,env:ListsEnv,workerOrigin:string) {
   const token=await unsubscribeToken(secret,list,email);
   const query=new URLSearchParams({list,e:email,t:token});
   const page=new URL(env.LISTS_UNSUBSCRIBE_PAGE||DEFAULT_UNSUBSCRIBE_PAGE);
@@ -268,6 +273,16 @@ export async function handleListApi(list:ListConfig,request:Request,env:ListsEnv
   }
 }
 
+/** Pre-registration (lib/prereg.ts): deletes one address from every event, or from one event; returns the rows removed. */
+export async function deleteFromPrereg(db:D1Like,secret:string,email:string,event?:string|null):Promise<number> {
+  const hash=await listEmailHash(secret,PREREG_LIST,email);
+  const where=event?'event = ? AND (email = ? OR email_hash = ?)':'(email = ? OR email_hash = ?)';
+  const values=event?[event,email,hash]:[email,hash];
+  const before=await db.prepare(`SELECT COUNT(*) AS n FROM prereg WHERE ${where}`).bind(...values).first<{n:number}>();
+  await db.prepare(`DELETE FROM prereg WHERE ${where}`).bind(...values).run();
+  return Number(before?.n||0);
+}
+
 /** Deletes one address (by email or its keyed hash) from one list; returns how many rows went (0 or 1). */
 export async function deleteFromList(list:ListConfig,db:D1Like,secret:string,email:string):Promise<number> {
   const hash=await listEmailHash(secret,list.name,email);
@@ -309,12 +324,15 @@ export async function handleListsUnsubscribe(request:Request,env:ListsEnv):Promi
       fields=body as Record<string,unknown>;
     } catch {return json({error:'invalid_json'},400,cors);}
   }
+  const prereg=fields.list===PREREG_LIST;
   const list=typeof fields.list==='string'&&(LIST_NAMES as string[]).includes(fields.list)?LIST_CONFIGS[fields.list as ListName]:null;
   const email=normalizeEmail(fields.e);
-  if(!list||!email||typeof fields.t!=='string')return json({error:'invalid_link'},400,cors);
-  if(!timingSafeEqual(fields.t.toLowerCase(),await unsubscribeToken(env.PLEDGE_HASH_SECRET,list.name,email)))return json({error:'invalid_link'},400,cors);
+  if((!list&&!prereg)||!email||typeof fields.t!=='string')return json({error:'invalid_link'},400,cors);
+  const name:TokenListName=list?list.name:PREREG_LIST;
+  if(!timingSafeEqual(fields.t.toLowerCase(),await unsubscribeToken(env.PLEDGE_HASH_SECRET,name,email)))return json({error:'invalid_link'},400,cors);
   try {
-    await deleteFromList(list,db,env.PLEDGE_HASH_SECRET,email);
+    if(list)await deleteFromList(list,db,env.PLEDGE_HASH_SECRET,email);
+    else await deleteFromPrereg(db,env.PLEDGE_HASH_SECRET,email);
     return json({ok:true},200,cors);
   } catch(error) {
     console.error('Unsubscribe failed:',error instanceof Error?error.message:'unknown');

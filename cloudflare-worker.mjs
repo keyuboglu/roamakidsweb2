@@ -5,6 +5,7 @@ import {handleHostsApi,purgeHostEmails} from './lib/hosts.ts';
 import {handleGrownupsApi,purgeGrownups} from './lib/grownups.ts';
 import {handleEventsApi,purgeEventsList} from './lib/events-list.ts';
 import {handleListsUnsubscribe} from './lib/lists.ts';
+import {handlePreregApi,purgePrereg} from './lib/prereg.ts';
 import {handleLegacyRedirect} from './lib/legacy-redirects.ts';
 import {ANONYMIZE_LEGACY_ANALYTICS_SQL,EXPIRE_ANONYMOUS_TOTALS_SQL,CLEAR_TOKEN_ATTRIBUTION_SQL} from './lib/analytics-maintenance.ts';
 
@@ -53,6 +54,9 @@ const cloudflareWorker={
     if(eventsResponse)return eventsResponse;
     const unsubscribeResponse=await handleListsUnsubscribe(request,env);
     if(unsubscribeResponse)return unsubscribeResponse;
+    // Monthly event pre-registration (The World's Minute Day, Kerem 3 Dec): POST /api/prereg, GET /api/prereg/count, admin /api/admin/prereg.
+    const preregResponse=await handlePreregApi(request,env);
+    if(preregResponse)return preregResponse;
     return worker.fetch(request,env,ctx);
   },
   async scheduled(_controller,env,ctx) {
@@ -64,6 +68,8 @@ const cloudflareWorker={
       ctx.waitUntil(purgeGrownups(env.PLEDGES_DB,new Date()));
       // "Next event" list: same proposed latest date (after 31 Dec 2027).
       ctx.waitUntil(purgeEventsList(env.PLEDGES_DB,new Date()));
+      // Monthly event pre-registration: until unsubscribe, at the latest 31 Dec 2027.
+      ctx.waitUntil(purgePrereg(env.PLEDGES_DB,new Date()));
     }
     if(env.SKIP_DATABASE_MAINTENANCE==='true')return;
     ctx.waitUntil(maintainPrivacy(env.DATABASE_URL));

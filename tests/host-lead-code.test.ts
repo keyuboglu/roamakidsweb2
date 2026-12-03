@@ -6,7 +6,7 @@ import {beforeEach,describe,expect,it,vi} from 'vitest';
 import {LEAD_CODE_MAX,LEAD_CODE_PATTERN,handleHostsApi,leadSlug,makeLeadCode,parseHostBody,randomLeadSuffix,type HostEnv} from '@/lib/hosts';
 import {SOURCE_PATTERN_MAX,handlePledgeApi,normalizeSource,readBreakdown,type D1Like,type D1StatementLike} from '@/lib/pledges';
 
-const MIGRATIONS=['0001_init.sql','0002_hosts.sql','0003_daily.sql','0004_host_lead_code.sql','0009_pledge_utm.sql'];
+const MIGRATIONS=['0001_init.sql','0002_hosts.sql','0003_daily.sql','0004_host_lead_code.sql','0009_pledge_utm.sql','0010_prereg.sql'];
 const migration=(file:string)=>readFileSync(new URL(`../d1/pledges/${file}`,import.meta.url),'utf8');
 function sqliteD1(files=MIGRATIONS):{db:D1Like;raw:DatabaseSync} {
   const raw=new DatabaseSync(':memory:');

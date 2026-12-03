@@ -1,7 +1,8 @@
 #!/bin/sh
 # Ad measurement panel (Kerem 3 Dec): one local HTML page with The Great Signal pledge counts by link source (src=),
 # utm_source x utm_campaign, country and day. Aggregate counts only (no person, no IP); the data comes from the two
-# admin-only endpoints (/api/admin/pledges/daily and /api/admin/pledges/utm). The admin key is read from
+# admin-only endpoints (/api/admin/pledges/daily and /api/admin/pledges/utm). Since 3 Dec also the monthly event
+# pre-registration (/api/admin/prereg?format=json): one section per event code (total, role, src, utm, country). The admin key is read from
 # ~/.config/roama/signal-quest-<env>-admin-key and never printed. Nothing is sent anywhere else.
 # Usage: scripts/ads-report.sh [prod|staging]   -> writes ~/Downloads/roama-pledges/reklam-paneli-<env>.html and opens it.
 set -eu
@@ -18,7 +19,9 @@ TMP="$(mktemp -d)"; trap 'rm -rf "$TMP"' EXIT
 fetch() { { printf 'X-Admin-Key: '; tr -d '\n' < "$KEYFILE"; printf '\n'; } | curl -sf -H @- -o "$2" "$BASE$1"; }
 fetch "/api/admin/pledges/daily?format=csv" "$TMP/src.csv"
 fetch "/api/admin/pledges/utm?format=csv" "$TMP/utm.csv"
+# Pre-registration counts; before migration 0010 the endpoint answers 503 and the panel just shows no events.
+fetch "/api/admin/prereg?format=json" "$TMP/prereg.json" || echo '{"events":[]}' > "$TMP/prereg.json"
 PAGE="$OUT/reklam-paneli-$ENV.html"
-node "$(dirname "$0")/ads-report-html.cjs" "$TMP/src.csv" "$TMP/utm.csv" "$ENV" > "$PAGE"
+node "$(dirname "$0")/ads-report-html.cjs" "$TMP/src.csv" "$TMP/utm.csv" "$ENV" "$TMP/prereg.json" > "$PAGE"
 echo "saved $PAGE"
 [ "${NO_OPEN:-}" = 1 ] || { [ "$(uname)" = Darwin ] && open "$PAGE"; } || true
