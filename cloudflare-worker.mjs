@@ -5,6 +5,7 @@ import {handleHostsApi,purgeHostEmails} from './lib/hosts.ts';
 import {handleGrownupsApi,purgeGrownups} from './lib/grownups.ts';
 import {handleEventsApi,purgeEventsList} from './lib/events-list.ts';
 import {handleListsUnsubscribe} from './lib/lists.ts';
+import {handleLegacyRedirect} from './lib/legacy-redirects.ts';
 import {ANONYMIZE_LEGACY_ANALYTICS_SQL,EXPIRE_ANONYMOUS_TOTALS_SQL,CLEAR_TOKEN_ATTRIBUTION_SQL} from './lib/analytics-maintenance.ts';
 
 async function maintainPrivacy(connectionString) {
@@ -37,6 +38,9 @@ const cloudflareWorker={
   // The Great Signal pledges (/api/pledge, /api/pledges, /api/pledges/map, /api/pledge/country) run before Next.js: no middleware,
   // no cookies, aggregate D1 counters only (lib/pledges.ts).
   async fetch(request,env,ctx) {
+    // Old URLs Google still lists as 404 (Search Console, Kerem 3 Dec): 301 to their replacements.
+    const legacyResponse=handleLegacyRedirect(request);
+    if(legacyResponse)return legacyResponse;
     const pledgeResponse=await handlePledgeApi(request,env);
     if(pledgeResponse)return pledgeResponse;
     const hostsResponse=await handleHostsApi(request,env);
