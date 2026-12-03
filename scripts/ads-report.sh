@@ -1,0 +1,24 @@
+#!/bin/sh
+# Ad measurement panel (Kerem 3 Dec): one local HTML page with The Great Signal pledge counts by link source (src=),
+# utm_source x utm_campaign, country and day. Aggregate counts only (no person, no IP); the data comes from the two
+# admin-only endpoints (/api/admin/pledges/daily and /api/admin/pledges/utm). The admin key is read from
+# ~/.config/roama/signal-quest-<env>-admin-key and never printed. Nothing is sent anywhere else.
+# Usage: scripts/ads-report.sh [prod|staging]   -> writes ~/Downloads/roama-pledges/reklam-paneli-<env>.html and opens it.
+set -eu
+ENV="${1:-prod}"
+case "$ENV" in
+  prod) BASE="https://signalquest.roama.tech" ;;
+  staging) BASE="https://roama-signal-quest-staging.keremeyubogluu.workers.dev" ;;
+  *) echo "usage: $0 [prod|staging]" >&2; exit 2 ;;
+esac
+KEYFILE="$HOME/.config/roama/signal-quest-$ENV-admin-key"
+[ -r "$KEYFILE" ] || { echo "missing $KEYFILE" >&2; exit 1; }
+OUT="$HOME/Downloads/roama-pledges"; mkdir -p "$OUT"
+TMP="$(mktemp -d)"; trap 'rm -rf "$TMP"' EXIT
+fetch() { { printf 'X-Admin-Key: '; tr -d '\n' < "$KEYFILE"; printf '\n'; } | curl -sf -H @- -o "$2" "$BASE$1"; }
+fetch "/api/admin/pledges/daily?format=csv" "$TMP/src.csv"
+fetch "/api/admin/pledges/utm?format=csv" "$TMP/utm.csv"
+PAGE="$OUT/reklam-paneli-$ENV.html"
+node "$(dirname "$0")/ads-report-html.cjs" "$TMP/src.csv" "$TMP/utm.csv" "$ENV" > "$PAGE"
+echo "saved $PAGE"
+[ "${NO_OPEN:-}" = 1 ] || { [ "$(uname)" = Darwin ] && open "$PAGE"; } || true
