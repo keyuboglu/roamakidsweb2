@@ -15,6 +15,10 @@
  * - Admin (header `X-Admin-Key` = worker secret ADMIN_KEY, ≥ 32 chars): GET /api/admin/hosts?status=pending,
  *   POST /api/admin/hosts {id, status: "approved"|"rejected"}, GET /api/admin/pledges (full aggregate breakdown,
  *   per-src and per-lead counts). No admin key configured = every admin path answers 404.
+ * - Event (Kerem 3 Dec, migration 0010): optional `event` code in the POST body (same pattern as the monthly pre-registration,
+ *   e.g. great-hug-2027-01). Without it the entry is for The Great Signal (HOST_DEFAULT_EVENT, the only event before this
+ *   change), so the host-kit page keeps working unchanged. Stored in hosts.event; the admin list returns it (older rows
+ *   with NULL are reported as HOST_DEFAULT_EVENT).
  * - Contact emails are deleted on 31 January 2027 (Kerem, 30 Nov 2026): the daily cron and every host request after
  *   that date set contact_email to NULL (purgeHostEmails).
  */
@@ -25,6 +29,12 @@ export const HOSTS_MIN_PUBLIC=10;
 export const HOST_RATE_LIMIT_PER_DAY=5;
 export const HOST_EMAIL_DELETE_AT=Date.parse('2027-01-31T00:00:00Z');
 const LIMITS={name:80,city:60,website:200,email:254};
+/** Monthly event codes (The World's Minute Day, Kerem 3 Dec): "<slug>-20YY-MM", at most EVENT_CODE_MAX characters. */
+export const EVENT_CODE_PATTERN=/^[a-z0-9]+(?:-[a-z0-9]+)*-20\d\d-(0[1-9]|1[0-2])$/;
+export const EVENT_CODE_MAX=48;
+export const isEventCode=(value:unknown):value is string=>typeof value==='string'&&value.length<=EVENT_CODE_MAX&&EVENT_CODE_PATTERN.test(value);
+/** The event every host registration was for before `event` existed: The Great Signal, 21 December 2026. */
+export const HOST_DEFAULT_EVENT='great-signal-2026-12';
 
 export interface HostEnv extends PledgeEnv {ADMIN_KEY?:string}
 
@@ -55,7 +65,7 @@ export function makeLeadCode(name:string,suffix:string=randomLeadSuffix()):strin
   if(code.length>LEAD_CODE_MAX||!LEAD_CODE_PATTERN.test(code))throw new Error('invalid lead code');
   return code;
 }
-export interface HostInput {name:string;type:typeof HOST_TYPES[number];city:string;country:string;website:string|null;email:string;lang:string;token:string}
+export interface HostInput {name:string;type:typeof HOST_TYPES[number];city:string;country:string;website:string|null;email:string;lang:string;token:string;event:string}
 
 /** Collapses whitespace and removes control characters. Markup characters are kept as text; the site never uses innerHTML. */
 export function cleanText(value:unknown,max:number):string|null {
@@ -80,7 +90,7 @@ const EMAIL=/^[^\s@<>()[\]\\,;:"]+@[^\s@<>()[\]\\,;:"]+\.[a-z]{2,}$/i;
 export function parseHostBody(body:unknown):{ok:true;value:HostInput}|{ok:false;error:string} {
   if(!body||typeof body!=='object'||Array.isArray(body))return {ok:false,error:'invalid_body'};
   const record=body as Record<string,unknown>;
-  const allowed=new Set(['name','type','city','country','website','email','lang','token']);
+  const allowed=new Set(['name','type','city','country','website','email','lang','token','event']);
   if(Object.keys(record).some((key)=>!allowed.has(key)))return {ok:false,error:'unexpected_field'};
   const name=cleanText(record.name,LIMITS.name);
   if(!name)return {ok:false,error:'invalid_name'};
@@ -96,7 +106,9 @@ export function parseHostBody(body:unknown):{ok:true;value:HostInput}|{ok:false;
   if(email.length>LIMITS.email||!EMAIL.test(email))return {ok:false,error:'invalid_email'};
   if(typeof record.lang!=='string'||!(PLEDGE_LANGS as readonly string[]).includes(record.lang))return {ok:false,error:'invalid_lang'};
   if(typeof record.token!=='string'||!record.token||record.token.length>2048)return {ok:false,error:'missing_token'};
-  return {ok:true,value:{name,type:type as HostInput['type'],city,country,website,email,lang:record.lang,token:record.token}};
+  const event=record.event===undefined||record.event===null||record.event===''?HOST_DEFAULT_EVENT:record.event;
+  if(!isEventCode(event))return {ok:false,error:'invalid_event'};
+  return {ok:true,value:{name,type:type as HostInput['type'],city,country,website,email,lang:record.lang,token:record.token,event}};
 }
 
 export async function purgeHostEmails(db:D1Like,now:Date):Promise<void> {
@@ -154,7 +166,7 @@ export async function handleHostsApi(request:Request,env:HostEnv,deps:HostDeps={
     if(path==='/api/admin/hosts'&&request.method==='GET') {
       const status=url.searchParams.get('status')||'pending';
       if(!['pending','approved','rejected'].includes(status))return json({error:'invalid_status'},400,headers);
-      const {results}=await db.prepare('SELECT id, name, type, city, country, website, contact_email AS email, lang, status, created_day AS created, reviewed_day AS reviewed, lead_code AS leadCode FROM hosts WHERE status = ? ORDER BY created_day, name').bind(status).all();
+      const {results}=await db.prepare('SELECT id, name, type, city, country, website, contact_email AS email, lang, status, created_day AS created, reviewed_day AS reviewed, lead_code AS leadCode, COALESCE(event, ?) AS event FROM hosts WHERE status = ? ORDER BY created_day, name').bind(HOST_DEFAULT_EVENT,status).all();
       return json({status,hosts:results},200,headers);
     }
     if(path==='/api/admin/hosts'&&request.method==='POST') {
@@ -196,15 +208,15 @@ export async function handleHostsApi(request:Request,env:HostEnv,deps:HostDeps={
     const expected=(env.TURNSTILE_EXPECTED_HOSTNAMES||'').split(',').map((host)=>host.trim()).filter(Boolean);
     if(!check.success||(expected.length&&!expected.includes(check.hostname||'')))return json({error:'verification_failed'},403,cors);
     await purgeHostEmails(db,now);
-    const {name,type,city,country,website,email,lang}=parsed.value;
+    const {name,type,city,country,website,email,lang,event}=parsed.value;
     const stored=now.getTime()>=HOST_EMAIL_DELETE_AT?null:email;
     const id=deps.id?deps.id():crypto.randomUUID();
     // A unique code per registration; on the (rare) UNIQUE collision a new random suffix is drawn.
     for(let attempt=1;;attempt+=1) {
       const leadCode=makeLeadCode(name,deps.leadSuffix?deps.leadSuffix():randomLeadSuffix());
       try {
-        await db.prepare('INSERT INTO hosts (id, name, type, city, country, website, contact_email, contact_deleted, lang, status, created_day, lead_code) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)')
-          .bind(id,name,type,city,country,website,stored,stored?0:1,lang,'pending',now.toISOString().slice(0,10),leadCode).run();
+        await db.prepare('INSERT INTO hosts (id, name, type, city, country, website, contact_email, contact_deleted, lang, status, created_day, lead_code, event) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)')
+          .bind(id,name,type,city,country,website,stored,stored?0:1,lang,'pending',now.toISOString().slice(0,10),leadCode,event).run();
         return json({ok:true,status:'pending',leadCode},200,cors);
       } catch(error) {
         if(attempt<LEAD_CODE_ATTEMPTS&&error instanceof Error&&/UNIQUE/i.test(error.message)&&/lead_code/i.test(error.message))continue;

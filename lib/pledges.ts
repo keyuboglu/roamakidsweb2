@@ -22,6 +22,8 @@ export const PLEDGE_SOURCES:readonly string[]=Object.freeze([
   'direct','other','chain','pledge-share','ics','press','gs-live','home-band',
   // Host kit (1 Dec): the generic QR on the printed host poster and guide (roama.tech/great-signal?src=host).
   'host',
+  // Reminders (3 Dec): links inside the calendar event and the WhatsApp reminder text.
+  'cal','wa-remind',
   ...SOCIAL_LANGS.map((lang)=>`tiktok-${lang}`),
   ...SOCIAL_LANGS.map((lang)=>`ig-${lang}`),
   ...SOCIAL_LANGS.map((lang)=>`wa-${lang}`),

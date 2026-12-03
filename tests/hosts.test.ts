@@ -6,7 +6,7 @@ import type {D1Like,D1StatementLike} from '@/lib/pledges';
 
 function sqliteD1():{db:D1Like;raw:DatabaseSync} {
   const raw=new DatabaseSync(':memory:');
-  for(const file of ['0001_init.sql','0002_hosts.sql','0003_daily.sql','0004_host_lead_code.sql','0009_pledge_utm.sql'])raw.exec(readFileSync(new URL(`../d1/pledges/${file}`,import.meta.url),'utf8'));
+  for(const file of ['0001_init.sql','0002_hosts.sql','0003_daily.sql','0004_host_lead_code.sql','0009_pledge_utm.sql','0010_prereg.sql'])raw.exec(readFileSync(new URL(`../d1/pledges/${file}`,import.meta.url),'utf8'));
   const statement=(sql:string,values:unknown[]=[]):D1StatementLike=>({
     bind:(...next:unknown[])=>statement(sql,next),
     first:async<T>()=>(raw.prepare(sql).get(...values as never[]) as T)??null,

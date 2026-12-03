@@ -31,14 +31,19 @@
  * JSON body (the roama.tech/unsubscribe page) or as query parameters (RFC 8058 one-click "List-Unsubscribe-Post"). A valid
  * token deletes that address from that list only; the answer is {ok:true} whether or not it was on the list.
  * The CSV carries both links per row (unsubscribe_url for the email body, one_click_url for the List-Unsubscribe header).
+ * list=prereg (monthly event pre-registration, lib/prereg.ts, Kerem 3 Dec): same token scheme over "prereg" + email; a valid
+ * token deletes that address from EVERY pre-registered event (the token names no event, so one link always stops all mail).
  *
  * Retention (PROPOSAL, Kerem decides): grown-ups as before (after the one email, at the latest 31 Dec 2027); events until
  * unsubscribe, at the latest 31 Dec 2027. From the date on, the daily cron and every request delete all rows of that list.
  */
-import {PLEDGE_LANGS,dailyNetworkKey,hitRateLimit,json,originAllowed,verifyTurnstile,type D1Like} from './pledges';
+import {PLEDGE_LANGS,normalizeCountry,dailyNetworkKey,hitRateLimit,json,originAllowed,verifyTurnstile,type D1Like} from './pledges';
 import {adminAllowed,type HostEnv} from './hosts';
 
 export type ListName='grownups'|'events';
+/** Names an unsubscribe token can cover: the two lists plus the monthly event pre-registration (lib/prereg.ts, Kerem 3 Dec). */
+export type TokenListName=ListName|'prereg';
+export const PREREG_LIST='prereg';
 export interface ListConfig {
   name:ListName;
   /** D1 table (fixed strings, never user input). */
@@ -49,6 +54,8 @@ export interface ListConfig {
   sources:readonly string[];
   /** Grown-ups only: the separate, optional news consent. */
   marketing:boolean;
+  /** Events list only (Kerem 3 Dec): the optional country the person picks in the form (ISO2 or 'none'). */
+  chosenCountry?:boolean;
   rateLimitPerDay:number;
   deleteAt:number;
   csvFile:string;
@@ -59,7 +66,7 @@ export const LISTS_EMAIL_MAX=254;
 const END_2027=Date.parse('2028-01-01T00:00:00Z');
 export const LIST_CONFIGS:Record<ListName,ListConfig>={
   grownups:{name:'grownups',table:'grownups',path:'/api/grownups',adminPath:'/api/admin/grownups',sources:['home','great-signal','direct'],marketing:true,rateLimitPerDay:5,deleteAt:END_2027,csvFile:'grownups-waitlist.csv'},
-  events:{name:'events',table:'events_list',path:'/api/lists/events',adminPath:'/api/admin/lists/events',sources:['home','great-signal','pledge','direct'],marketing:false,rateLimitPerDay:5,deleteAt:END_2027,csvFile:'events-list.csv'},
+  events:{name:'events',table:'events_list',path:'/api/lists/events',adminPath:'/api/admin/lists/events',sources:['home','great-signal','pledge','direct'],marketing:false,chosenCountry:true,rateLimitPerDay:5,deleteAt:END_2027,csvFile:'events-list.csv'},
 };
 export const LIST_NAMES=Object.keys(LIST_CONFIGS) as ListName[];
 export const UNSUBSCRIBE_PATH='/api/lists/unsubscribe';
@@ -67,7 +74,7 @@ export const UNSUBSCRIBE_PATH='/api/lists/unsubscribe';
 export const DEFAULT_UNSUBSCRIBE_PAGE='https://roama.tech/unsubscribe';
 const EMAIL=/^[^\s@<>()[\]\\,;:"]+@[^\s@<>()[\]\\,;:"]+\.[a-z]{2,}$/i;
 
-export interface ListInput {email:string;lang:string;src:string;token:string;marketing:boolean}
+export interface ListInput {email:string;lang:string;src:string;token:string;marketing:boolean;chosenCountry:string}
 export interface ListsEnv extends HostEnv {GROWNUPS_COUNTRY_TEST_HEADER?:string;IYS_READY?:string;LISTS_UNSUBSCRIBE_PAGE?:string}
 export interface ListsDeps {now?:()=>Date;fetcher?:typeof fetch;id?:()=>string}
 
@@ -79,9 +86,9 @@ async function hmac(secret:string,message:string):Promise<string> {
 }
 
 /** Keyed hash of the normalised email, per list (de-duplication; finds counted-only rows on deletion). */
-export const listEmailHash=(secret:string,list:ListName,email:string)=>hmac(secret,`${list}-email:${email}`);
+export const listEmailHash=(secret:string,list:TokenListName,email:string)=>hmac(secret,`${list}-email:${email}`);
 /** Unsubscribe token: HMAC of list + normalised email (32 hex chars = 128 bits), no login needed. */
-export const unsubscribeToken=async(secret:string,list:ListName,email:string)=>(await hmac(secret,`unsubscribe:${list}:${email}`)).slice(0,32);
+export const unsubscribeToken=async(secret:string,list:TokenListName,email:string)=>(await hmac(secret,`unsubscribe:${list}:${email}`)).slice(0,32);
 
 /** 'TR' (Türkiye) or 'CA' (Canada, Kerem 3 Dec) from Cloudflare, else 'other' (only this is stored, never the real country). */
 export function listCountry(request:Request,env:ListsEnv):'TR'|'CA'|'other' {
@@ -110,7 +117,7 @@ export function normalizeListSource(list:ListConfig,value:unknown):string {
 export function parseListBody(list:ListConfig,body:unknown):{ok:true;value:ListInput}|{ok:false;error:string} {
   if(!body||typeof body!=='object'||Array.isArray(body))return {ok:false,error:'invalid_body'};
   const record=body as Record<string,unknown>;
-  const allowed=new Set(['email','consent','lang','src','token',...(list.marketing?['marketing']:[])]);
+  const allowed=new Set(['email','consent','lang','src','token',...(list.marketing?['marketing']:[]),...(list.chosenCountry?['country']:[])]);
   if(Object.keys(record).some((key)=>!allowed.has(key)))return {ok:false,error:'unexpected_field'};
   const email=normalizeEmail(record.email);
   if(!email)return {ok:false,error:'invalid_email'};
@@ -118,7 +125,13 @@ export function parseListBody(list:ListConfig,body:unknown):{ok:true;value:ListI
   if(record.marketing!==undefined&&typeof record.marketing!=='boolean')return {ok:false,error:'invalid_marketing'};
   if(typeof record.lang!=='string'||!(PLEDGE_LANGS as readonly string[]).includes(record.lang))return {ok:false,error:'invalid_lang'};
   if(typeof record.token!=='string'||!record.token||record.token.length>2048)return {ok:false,error:'missing_token'};
-  return {ok:true,value:{email,lang:record.lang,src:normalizeListSource(list,record.src),token:record.token,marketing:record.marketing===true}};
+  let chosenCountry='none';
+  if(list.chosenCountry&&record.country!==undefined) {
+    const value=normalizeCountry(record.country);
+    if(value===null)return {ok:false,error:'invalid_country'};
+    chosenCountry=value;
+  }
+  return {ok:true,value:{email,lang:record.lang,src:normalizeListSource(list,record.src),token:record.token,marketing:record.marketing===true,chosenCountry}};
 }
 
 /** Deletes the whole list once the (proposed) retention date has passed. */
@@ -140,7 +153,7 @@ export interface ListSummary {
   sendable:number;
   /** Older grown-ups rows from Türkiye without an email (before migration 0007). */
   countedOnly:number;
-  iysReady:boolean;lang:Record<string,number>;src:Record<string,number>;marketing?:number;days:Array<{day:string;count:number}>;
+  iysReady:boolean;lang:Record<string,number>;src:Record<string,number>;marketing?:number;chosenCountry?:Record<string,number>;days:Array<{day:string;count:number}>;
 }
 export async function readListSummary(list:ListConfig,db:D1Like,env:ListsEnv):Promise<ListSummary> {
   const t=list.table;
@@ -158,6 +171,10 @@ export async function readListSummary(list:ListConfig,db:D1Like,env:ListsEnv):Pr
     days:days.map((row)=>({day:row.day,count:Number(row.count)})),
   };
   if(list.marketing)summary.marketing=await count('marketing = 1');
+  if(list.chosenCountry) {
+    const {results}=await db.prepare(`SELECT COALESCE(chosen_country,'none') AS bucket, COUNT(*) AS count FROM ${t} GROUP BY bucket ORDER BY bucket`).all<{bucket:string;count:number}>();
+    summary.chosenCountry=Object.fromEntries(results.map((row)=>[row.bucket,Number(row.count)]));
+  }
   return summary;
 }
 
@@ -168,7 +185,7 @@ export const csvCell=(value:string)=>{
 };
 
 /** Both unsubscribe links for one address: the roama.tech page (email body) and the worker one-click URL (header). */
-export async function unsubscribeLinks(list:ListName,email:string,lang:string,secret:string,env:ListsEnv,workerOrigin:string) {
+export async function unsubscribeLinks(list:TokenListName,email:string,lang:string,secret:string,env:ListsEnv,workerOrigin:string) {
   const token=await unsubscribeToken(secret,list,email);
   const query=new URLSearchParams({list,e:email,t:token});
   const page=new URL(env.LISTS_UNSUBSCRIBE_PAGE||DEFAULT_UNSUBSCRIBE_PAGE);
@@ -244,7 +261,7 @@ export async function handleListApi(list:ListConfig,request:Request,env:ListsEnv
     if(!check.success||(expected.length&&!expected.includes(check.hostname||'')))return json({error:'verification_failed'},403,cors);
     await purgeList(list,db,now);
     if(now.getTime()<list.deleteAt) {
-      const {email,lang,src,marketing}=parsed.value;
+      const {email,lang,src,marketing,chosenCountry}=parsed.value;
       const country=listCountry(request,env);
       const hash=await listEmailHash(env.PLEDGE_HASH_SECRET,list.name,email);
       // Türkiye: stored with the consent, but held for İYS (never exported for sending until IYS_READY=true).
@@ -257,8 +274,8 @@ export async function handleListApi(list:ListConfig,request:Request,env:ListsEnv
         await db.prepare(`INSERT INTO ${list.table} (id, email, email_hash, lang, src, country, marketing, send_hold, created) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT DO NOTHING`)
           .bind(id,email,hash,lang,src,country,marketing?1:0,hold,day).run();
       } else {
-        await db.prepare(`INSERT INTO ${list.table} (id, email, email_hash, lang, src, country, send_hold, created) VALUES (?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT DO NOTHING`)
-          .bind(id,email,hash,lang,src,country,hold,day).run();
+        await db.prepare(`INSERT INTO ${list.table} (id, email, email_hash, lang, src, country, chosen_country, send_hold, created) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT DO NOTHING`)
+          .bind(id,email,hash,lang,src,country,chosenCountry,hold,day).run();
       }
     }
     return json({ok:true},200,cors);
@@ -266,6 +283,16 @@ export async function handleListApi(list:ListConfig,request:Request,env:ListsEnv
     console.error(`List entry failed (${list.name}):`,error instanceof Error?error.message:'unknown');
     return json({error:'unavailable'},503,cors);
   }
+}
+
+/** Pre-registration (lib/prereg.ts): deletes one address from every event, or from one event; returns the rows removed. */
+export async function deleteFromPrereg(db:D1Like,secret:string,email:string,event?:string|null):Promise<number> {
+  const hash=await listEmailHash(secret,PREREG_LIST,email);
+  const where=event?'event = ? AND (email = ? OR email_hash = ?)':'(email = ? OR email_hash = ?)';
+  const values=event?[event,email,hash]:[email,hash];
+  const before=await db.prepare(`SELECT COUNT(*) AS n FROM prereg WHERE ${where}`).bind(...values).first<{n:number}>();
+  await db.prepare(`DELETE FROM prereg WHERE ${where}`).bind(...values).run();
+  return Number(before?.n||0);
 }
 
 /** Deletes one address (by email or its keyed hash) from one list; returns how many rows went (0 or 1). */
@@ -309,12 +336,15 @@ export async function handleListsUnsubscribe(request:Request,env:ListsEnv):Promi
       fields=body as Record<string,unknown>;
     } catch {return json({error:'invalid_json'},400,cors);}
   }
+  const prereg=fields.list===PREREG_LIST;
   const list=typeof fields.list==='string'&&(LIST_NAMES as string[]).includes(fields.list)?LIST_CONFIGS[fields.list as ListName]:null;
   const email=normalizeEmail(fields.e);
-  if(!list||!email||typeof fields.t!=='string')return json({error:'invalid_link'},400,cors);
-  if(!timingSafeEqual(fields.t.toLowerCase(),await unsubscribeToken(env.PLEDGE_HASH_SECRET,list.name,email)))return json({error:'invalid_link'},400,cors);
+  if((!list&&!prereg)||!email||typeof fields.t!=='string')return json({error:'invalid_link'},400,cors);
+  const name:TokenListName=list?list.name:PREREG_LIST;
+  if(!timingSafeEqual(fields.t.toLowerCase(),await unsubscribeToken(env.PLEDGE_HASH_SECRET,name,email)))return json({error:'invalid_link'},400,cors);
   try {
-    await deleteFromList(list,db,env.PLEDGE_HASH_SECRET,email);
+    if(list)await deleteFromList(list,db,env.PLEDGE_HASH_SECRET,email);
+    else await deleteFromPrereg(db,env.PLEDGE_HASH_SECRET,email);
     return json({ok:true},200,cors);
   } catch(error) {
     console.error('Unsubscribe failed:',error instanceof Error?error.message:'unknown');
