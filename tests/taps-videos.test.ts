@@ -12,7 +12,7 @@ import {TAPS_RATE_LIMIT_PER_DAY,handleTapsApi,parseTapBody} from '@/lib/taps';
 import {VIDEO_HOSTS,handleVideosApi,normalizeVideoName,normalizeVideoUrl,parseVideoBody,purgeVideos,videoEmailHash} from '@/lib/videos';
 
 const BASE=['0001_init.sql','0002_hosts.sql','0003_daily.sql','0004_host_lead_code.sql','0005_grownups.sql','0006_grownups_tr_marketing.sql','0007_lists_send_hold.sql','0008_events_list.sql','0009_pledge_utm.sql','0010_prereg.sql','0012_events_chosen_country.sql'];
-const ALL=[...BASE,'0011_taps_videos.sql'];
+const ALL=[...BASE,'0011_taps_videos.sql','0013_taps_card_kinds.sql'];
 function sqliteD1(files=ALL):{db:D1Like;raw:DatabaseSync} {
   const raw=new DatabaseSync(':memory:');
   for(const file of files)raw.exec(readFileSync(new URL(`../d1/pledges/${file}`,import.meta.url),'utf8'));
@@ -114,6 +114,14 @@ describe('POST /api/taps',()=>{
     expect((await tap({event:'great-hug-2027-01',kind:'cal-ics',lang:'en'})).status).toBe(503);
     expect(store.raw.prepare('SELECT COUNT(*) AS n FROM pledge_rate').get()).toEqual({n:0});
     expect((await tapAdmin()).status).toBe(503);
+  });
+});
+
+describe('share card kinds stored (migration 0013)',()=>{
+  it('card-share and card-wa are counted',async()=>{
+    expect((await tap({event:'great-signal-2026-12',kind:'card-share',lang:'tr'})).status).toBe(204);
+    expect((await tap({event:'great-signal-2026-12',kind:'card-wa',lang:'en'})).status).toBe(204);
+    expect(tapRows().map((row)=>row.kind).sort()).toEqual(['card-share','card-wa']);
   });
 });
 
