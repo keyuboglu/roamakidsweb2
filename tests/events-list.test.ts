@@ -10,7 +10,7 @@ import {handleVideosApi} from '@/lib/videos';
 
 function sqliteD1():{db:D1Like;raw:DatabaseSync} {
   const raw=new DatabaseSync(':memory:');
-  for(const file of ['0001_init.sql','0002_hosts.sql','0003_daily.sql','0004_host_lead_code.sql','0005_grownups.sql','0006_grownups_tr_marketing.sql','0007_lists_send_hold.sql','0008_events_list.sql'])raw.exec(readFileSync(new URL(`../d1/pledges/${file}`,import.meta.url),'utf8'));
+  for(const file of ['0001_init.sql','0002_hosts.sql','0003_daily.sql','0004_host_lead_code.sql','0005_grownups.sql','0006_grownups_tr_marketing.sql','0007_lists_send_hold.sql','0008_events_list.sql','0012_events_chosen_country.sql'])raw.exec(readFileSync(new URL(`../d1/pledges/${file}`,import.meta.url),'utf8'));
   const statement=(sql:string,values:unknown[]=[]):D1StatementLike=>({
     bind:(...next:unknown[])=>statement(sql,next),
     first:async<T>()=>(raw.prepare(sql).get(...values as never[]) as T)??null,
@@ -116,10 +116,19 @@ describe('"next event" list sign-up',()=>{
     expect(csv.slice(1,-1).map((line)=>line.split(',')[0])).toEqual(['b@example.org']);
     const all=(await (await admin('/api/admin/lists/events?format=csv&include_held=1')).text()).split('\n');
     expect(all.slice(1,-1).map((line)=>line.split(',').slice(0,6).join(','))).toEqual(['ada@example.org,en,great-signal,TR,1,2026-12-02','b@example.org,de,great-signal,other,0,2026-12-02']);
-    expect(await (await admin('/api/admin/lists/events')).json()).toEqual({list:'events',total:2,country:{TR:1,CA:0,other:1},held:1,sendable:1,countedOnly:0,iysReady:false,
+    expect(await (await admin('/api/admin/lists/events')).json()).toEqual({list:'events',total:2,country:{TR:1,CA:0,other:1},held:1,sendable:1,countedOnly:0,iysReady:false,chosenCountry:{none:2},
       lang:{de:1,en:1},src:{'great-signal':2},days:[{day:'2026-12-02',count:2}]});
     env.IYS_READY='true';
     expect((await (await admin('/api/admin/lists/events?format=csv')).text()).split('\n').slice(1,-1).map((line)=>line.split(',').slice(0,5).join(','))).toEqual(['ada@example.org,en,great-signal,TR,0','b@example.org,de,great-signal,other,0']);
+  });
+
+  it('optional chosen country (Kerem 3 Dec): ISO2 or none stored, bad value 400, counted in the summary and CSV untouched',async()=>{
+    expect((await post({...valid,country:'XX'})).status).toBe(400);
+    expect((await post({...valid,country:'br'})).status).toBe(200);
+    await post({...valid,email:'n@example.org'},{ip:'10.0.0.2'});
+    expect((store.raw.prepare('SELECT email, chosen_country FROM events_list ORDER BY id').all() as Array<Record<string,unknown>>).map((row)=>[row.email,row.chosen_country])).toEqual([['ada@example.org','BR'],['n@example.org','none']]);
+    expect(await (await admin('/api/admin/lists/events')).json()).toMatchObject({chosenCountry:{BR:1,none:1}});
+    expect(parseListBody(LIST_CONFIGS.grownups,{...valid,country:'BR'})).toEqual({ok:false,error:'unexpected_field'});
   });
 
   it('Canada (Kerem 3 Dec): stores the email with send_hold=casl, never exported for sending, IYS_READY does not release it',async()=>{

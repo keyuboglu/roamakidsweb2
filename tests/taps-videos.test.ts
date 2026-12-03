@@ -11,7 +11,7 @@ import {handlePreregApi} from '@/lib/prereg';
 import {TAPS_RATE_LIMIT_PER_DAY,handleTapsApi,parseTapBody} from '@/lib/taps';
 import {VIDEO_HOSTS,handleVideosApi,normalizeVideoName,normalizeVideoUrl,parseVideoBody,purgeVideos,videoEmailHash} from '@/lib/videos';
 
-const BASE=['0001_init.sql','0002_hosts.sql','0003_daily.sql','0004_host_lead_code.sql','0005_grownups.sql','0006_grownups_tr_marketing.sql','0007_lists_send_hold.sql','0008_events_list.sql','0009_pledge_utm.sql','0010_prereg.sql'];
+const BASE=['0001_init.sql','0002_hosts.sql','0003_daily.sql','0004_host_lead_code.sql','0005_grownups.sql','0006_grownups_tr_marketing.sql','0007_lists_send_hold.sql','0008_events_list.sql','0009_pledge_utm.sql','0010_prereg.sql','0012_events_chosen_country.sql'];
 const ALL=[...BASE,'0011_taps_videos.sql'];
 function sqliteD1(files=ALL):{db:D1Like;raw:DatabaseSync} {
   const raw=new DatabaseSync(':memory:');
