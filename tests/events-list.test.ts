@@ -5,6 +5,8 @@ import {handleEventsApi} from '@/lib/events-list';
 import {handleGrownupsApi} from '@/lib/grownups';
 import {handleListsUnsubscribe,listEmailHash,parseListBody,LIST_CONFIGS,unsubscribeToken,type ListsEnv} from '@/lib/lists';
 import type {D1Like,D1StatementLike} from '@/lib/pledges';
+import {handleTapsApi} from '@/lib/taps';
+import {handleVideosApi} from '@/lib/videos';
 
 function sqliteD1():{db:D1Like;raw:DatabaseSync} {
   const raw=new DatabaseSync(':memory:');
@@ -203,6 +205,8 @@ describe('route ownership',()=>{
         expect(await handleEventsApi(request,env as never)).toBeNull();
         expect(await handleGrownupsApi(request,env as never)).toBeNull();
         expect(await handleListsUnsubscribe(request,env)).toBeNull();
+        expect(await handleTapsApi(request,env)).toBeNull();
+        expect(await handleVideosApi(request,env)).toBeNull();
       }
     }
     expect(LIST_CONFIGS.events.path).toBe('/api/lists/events');
