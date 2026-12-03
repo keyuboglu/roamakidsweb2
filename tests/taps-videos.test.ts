@@ -61,6 +61,8 @@ describe('parseTapBody',()=>{
     expect(parseTapBody({event:'great-hug-2027-01',kind:'cal-ics',lang:'en',ip:'1.2.3.4'})).toEqual({ok:false,error:'unexpected_field'});
     expect(parseTapBody({event:'great-hug-2027-13',kind:'cal-ics',lang:'en'})).toEqual({ok:false,error:'invalid_event'});
     expect(parseTapBody({event:'Great-Signal-2026-12',kind:'cal-ics',lang:'en'})).toEqual({ok:false,error:'invalid_event'});
+    expect(parseTapBody({event:'great-signal-2026-12',kind:'card-share',lang:'tr'})).toMatchObject({ok:true});
+    expect(parseTapBody({event:'great-signal-2026-12',kind:'card-wa',lang:'en'})).toMatchObject({ok:true});
     expect(parseTapBody({event:'great-hug-2027-01',kind:'sms',lang:'en'})).toEqual({ok:false,error:'invalid_kind'});
     expect(parseTapBody({event:'great-hug-2027-01',kind:'cal-ics',lang:'it'})).toEqual({ok:false,error:'invalid_lang'});
     expect(parseTapBody([])).toEqual({ok:false,error:'invalid_body'});
@@ -187,7 +189,7 @@ describe('POST /api/videos',()=>{
     expect(response.headers.get('Access-Control-Allow-Origin')).toBe(ORIGIN);
     expect((await postVideo(validVideo,{ip:'198.51.100.2'})).status).toBe(200);
     expect(videoRows()).toEqual([{id:'v1',url:'https://www.instagram.com/reel/abc123/',country:'TR',name:'@aile _hesabi',email:'ada@example.org',lang:'tr',src:'pledge-thanks',
-      utm_source:'meta',utm_campaign:'gs-tr',created:'2026-12-03',status:'new',consent_version:'2026-12-03'}]);
+      utm_source:'meta',utm_campaign:'gs-tr',created:'2026-12-03',status:'new',consent_version:'2026-12-03b'}]);
     expect(store.raw.prepare('SELECT email_hash FROM videos').get()).toEqual({email_hash:await videoEmailHash(SECRET,'ada@example.org')});
     // Not on any mailing list.
     for(const table of ['grownups','events_list','prereg'])expect(store.raw.prepare(`SELECT COUNT(*) AS n FROM ${table}`).get()).toEqual({n:0});
@@ -224,6 +226,20 @@ describe('admin /api/admin/videos',()=>{
     await postVideo(validVideo);
     await postVideo({...validVideo,url:'https://www.tiktok.com/@x/video/1',email:'other@example.org',country:'CA',name:undefined,lang:'en'});
     await postVideo({...validVideo,url:'https://youtu.be/second'});
+  });
+
+  it('public /api/videos/approved lists only selected rows with the website consent: link, name, country; no emails',async()=>{
+    const approved=async()=>(await (await handleVideosApi(new Request('https://staging.example/api/videos/approved'),env))!.json()).videos;
+    expect(await approved()).toEqual([]);
+    expect((await videoAdmin('?id=v1&status=selected',{method:'PATCH'})).status).toBe(200);
+    expect((await videoAdmin('?id=v2&status=rejected',{method:'PATCH'})).status).toBe(200);
+    const list=await approved();
+    expect(list).toHaveLength(1);
+    expect(Object.keys(list[0]).sort()).toEqual(['country','name','url']);
+    expect(JSON.stringify(list)).not.toContain('@example.org');
+    store.raw.prepare("UPDATE videos SET consent_version = '2026-12-03' WHERE id = 'v1'").run();
+    expect(await approved()).toEqual([]);
+    expect((await handleVideosApi(new Request('https://staging.example/api/videos/approved',{method:'POST'}),env))!.status).toBe(405);
   });
 
   it('404 without the key; JSON has no emails; CSV has them',async()=>{
