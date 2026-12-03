@@ -22,7 +22,7 @@
  * Retention: until withdrawn, at the latest 31 Dec 2027 (whole table deleted from 1 Jan 2028, cron + every request).
  * Missing table (migration 0011 not applied): every path answers 503 and nothing is stored.
  */
-import {PLEDGE_COUNTRIES,PLEDGE_LANGS,dailyNetworkKey,hitRateLimit,json,normalizeUtm,originAllowed,verifyTurnstile,type D1Like} from './pledges';
+import {PLEDGE_COUNTRIES,PLEDGE_LANGS,dailyNetworkKey,hitRateLimit,json,normalizeUtm,PUBLIC_READ,originAllowed,verifyTurnstile,type D1Like} from './pledges';
 import {adminAllowed} from './hosts';
 import {csvCell,normalizeEmail,type ListsDeps,type ListsEnv} from './lists';
 
@@ -31,7 +31,11 @@ export const VIDEOS_ADMIN_PATH='/api/admin/videos';
 export const VIDEO_URL_MAX=500;
 export const VIDEO_NAME_MAX=60;
 export const VIDEOS_RATE_LIMIT_PER_DAY=5;
-export const VIDEO_CONSENT_VERSION='2026-12-03';
+// 2026-12-03b (Kerem 3 Dec evening): the use consent also names the roama.tech website. Only rows with this version or later are
+// ever shown on the site (GET /api/videos/approved); older rows stay social media + ads only.
+export const VIDEO_CONSENT_VERSION='2026-12-03b';
+export const VIDEOS_APPROVED_PATH='/api/videos/approved';
+const SITE_CONSENT_FROM='2026-12-03b';
 export const VIDEOS_DELETE_AT=Date.parse('2028-01-01T00:00:00Z');
 export const VIDEO_STATUSES=['new','selected','rejected','withdrawn'] as const;
 export const VIDEO_HOSTS:ReadonlySet<string>=new Set(['instagram.com','www.instagram.com','tiktok.com','www.tiktok.com','vm.tiktok.com',
@@ -142,9 +146,25 @@ const ID_PATTERN=/^[A-Za-z0-9-]{1,64}$/;
 export async function handleVideosApi(request:Request,env:ListsEnv,deps:ListsDeps={}):Promise<Response|null> {
   const url=new URL(request.url);
   const path=url.pathname.replace(/\/+$/,'');
-  if(path!==VIDEOS_PATH&&path!==VIDEOS_ADMIN_PATH)return null;
+  if(path!==VIDEOS_PATH&&path!==VIDEOS_ADMIN_PATH&&path!==VIDEOS_APPROVED_PATH)return null;
   const now=deps.now?deps.now():new Date();
   const db=env.PLEDGES_DB;
+
+  // Public: only videos an admin set to 'selected' (approved) whose consent names the website. Link, optional name, country only.
+  if(path===VIDEOS_APPROVED_PATH) {
+    const headers={...PUBLIC_READ,'Cache-Control':'public, max-age=300'};
+    if(request.method==='OPTIONS')return new Response(null,{status:204,headers:{...headers,'Access-Control-Max-Age':'86400'}});
+    if(request.method!=='GET')return json({error:'method_not_allowed'},405,{...headers,Allow:'GET'});
+    if(!db)return json({videos:[],error:'unavailable'},503,{...headers,'Cache-Control':'no-store'});
+    try {
+      await purgeVideos(db,now);
+      const {results}=await db.prepare("SELECT url, name, country FROM videos WHERE status = 'selected' AND consent_version >= ? ORDER BY created DESC, id LIMIT 24").bind(SITE_CONSENT_FROM).all<{url:string;name:string|null;country:string}>();
+      return json({videos:results.map((row)=>({url:row.url,name:row.name??'',country:row.country}))},200,headers);
+    } catch(error) {
+      console.error('Approved videos unavailable:',error instanceof Error?error.message:'unknown');
+      return json({videos:[],error:'unavailable'},503,{...headers,'Cache-Control':'no-store'});
+    }
+  }
 
   if(path===VIDEOS_ADMIN_PATH) {
     const headers={'Cache-Control':'no-store'};

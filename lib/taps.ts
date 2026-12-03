@@ -5,7 +5,7 @@
  *
  * POST /api/taps {event, kind, lang} -> 204 (no body).
  *   event: an event code ("<slug>-20YY-MM", lib/hosts.ts isEventCode, e.g. great-signal-2026-12, great-hug-2027-01).
- *   kind:  cal-google | cal-ics | wa-remind.   lang: en | tr | es | pt | de | fr.   Any other key = 400 unexpected_field.
+ *   kind:  cal-google | cal-ics | wa-remind | card-share | card-wa.   lang: en | tr | es | pt | de | fr.   Any other key = 400 unexpected_field.
  *   Allowed origins only (PLEDGE_ALLOWED_ORIGINS). No Turnstile (a counter). Per-network daily limit (TAPS_RATE_LIMIT_PER_DAY,
  *   daily-salted HMAC key in pledge_rate, "taps:" key space, rows deleted after 24 h): over the limit = 429, not counted.
  *   Any Content-Type is read as JSON, so navigator.sendBeacon(url, new Blob([json], {type:'text/plain'})) works without a
@@ -21,7 +21,8 @@ import {csvCell,type ListsDeps,type ListsEnv} from './lists';
 
 export const TAPS_PATH='/api/taps';
 export const TAPS_ADMIN_PATH='/api/admin/taps';
-export const TAP_KINDS=['cal-google','cal-ics','wa-remind'] as const;
+// + share card (Kerem 3 Dec evening): 'card-share' (Web Share / download of the story card), 'card-wa' (WhatsApp send).
+export const TAP_KINDS=['cal-google','cal-ics','wa-remind','card-share','card-wa'] as const;
 export type TapKind=typeof TAP_KINDS[number];
 export const TAPS_RATE_LIMIT_PER_DAY=30;
 

@@ -24,6 +24,8 @@ export const PLEDGE_SOURCES:readonly string[]=Object.freeze([
   'host',
   // Reminders (3 Dec): links inside the calendar event and the WhatsApp reminder text.
   'cal','wa-remind',
+  // Share card WhatsApp link (Kerem 3 Dec evening).
+  'card-wa',
   ...SOCIAL_LANGS.map((lang)=>`tiktok-${lang}`),
   ...SOCIAL_LANGS.map((lang)=>`ig-${lang}`),
   ...SOCIAL_LANGS.map((lang)=>`wa-${lang}`),
