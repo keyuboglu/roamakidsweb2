@@ -28,7 +28,7 @@ export const PREREG_COUNT_PATH='/api/prereg/count';
 export const PREREG_ADMIN_PATH='/api/admin/prereg';
 export const PREREG_ROLES=['family','institution'] as const;
 /** Closed source vocabulary (where on roama.tech the form was): missing = direct, anything else = other (plus ad-/lead-). */
-export const PREREG_SOURCES:readonly string[]=Object.freeze(['direct','home','great-signal','events','event-page','next-band','pledge','host']);
+export const PREREG_SOURCES:readonly string[]=Object.freeze(['direct','home','great-signal','events','event-page','next-band','pledge','host','cal','wa-remind']);
 export const PREREG_SOURCE_PATTERNS:readonly RegExp[]=Object.freeze([/^ad-[a-z0-9-]+$/,/^lead-[a-z0-9-]+$/]);
 export const PREREG_SOURCE_MAX=30;
 export const PREREG_RATE_LIMIT_PER_DAY=5;
