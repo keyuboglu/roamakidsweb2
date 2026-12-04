@@ -3,6 +3,8 @@
  *
  * Privacy model (no child data, no cookies, no raw IP):
  * - Only aggregate counters are stored: total, per country, per page language and per source code.
+ *   "Your light" (4 Dec): plus an optional count per catalogue city (lib/pledge-cities.ts, migration 0014): only a catalogue id
+ *   is accepted; the network-based suggestion is computed per request and never stored.
  *   No pledge row, no timestamp per pledge, no free text. The country is optional ("none" = prefer not to say).
  * - Pledges are a separate number from the verified-star count (/api/verified-stars). They are never added together.
  * - Abuse protection: Cloudflare Turnstile (invisible) plus a rate limit on a daily-salted HMAC of the network address.
@@ -12,6 +14,8 @@
  *
  * Storage is a dedicated D1 database (binding PLEDGES_DB), schema in d1/pledges/0001_init.sql.
  */
+
+import {CITY_MIN_PLEDGES,suggestCity,validCityId,type CfLike} from './pledge-cities';
 
 export const PLEDGE_LANGS=['en','tr','es','pt','de','fr'] as const;
 export type PledgeLang=typeof PLEDGE_LANGS[number];
@@ -77,9 +81,12 @@ export interface PledgeEnv {
   PLEDGE_ALLOWED_ORIGINS?:string;
   /** Optional comma-separated hostnames Turnstile must report (unset on staging, where test keys report example.com). */
   TURNSTILE_EXPECTED_HOSTNAMES?:string;
+  /** "Your light" (4 Dec): "1" adds the per-city count `n` to /api/pledges/map. Default off: ids only. */
+  PLEDGE_CITY_COUNTS?:string;
 }
 
-export interface PledgeInput {country:string;lang:PledgeLang;src:string;utmSource:string;utmCampaign:string;token:string}
+/** city: a catalogue id (lib/light-cities.json) or null. Unknown ids are dropped silently; the pledge still counts. */
+export interface PledgeInput {country:string;lang:PledgeLang;src:string;utmSource:string;utmCampaign:string;token:string;city:string|null}
 
 /**
  * utm_source / utm_campaign (Kerem 2 Dec): optional, for the admin-only UTM report (pledge_utm, migration 0009).
@@ -115,14 +122,14 @@ export function normalizeCountry(value:unknown):string|null {
 export function parsePledgeBody(body:unknown):{ok:true;value:PledgeInput}|{ok:false;error:string} {
   if(!body||typeof body!=='object'||Array.isArray(body))return {ok:false,error:'invalid_body'};
   const record=body as Record<string,unknown>;
-  const allowed=new Set(['country','lang','src','token','utm_source','utm_campaign']);
+  const allowed=new Set(['country','lang','src','token','utm_source','utm_campaign','city']);
   if(Object.keys(record).some((key)=>!allowed.has(key)))return {ok:false,error:'unexpected_field'};
   if(typeof record.lang!=='string'||!(PLEDGE_LANGS as readonly string[]).includes(record.lang))return {ok:false,error:'invalid_lang'};
   const country=normalizeCountry(record.country);
   if(country===null)return {ok:false,error:'invalid_country'};
   if(typeof record.token!=='string'||record.token.length<1||record.token.length>2048)return {ok:false,error:'missing_token'};
   return {ok:true,value:{country,lang:record.lang as PledgeLang,src:normalizeSource(record.src),
-    utmSource:normalizeUtm(record.utm_source),utmCampaign:normalizeUtm(record.utm_campaign),token:record.token}};
+    utmSource:normalizeUtm(record.utm_source),utmCampaign:normalizeUtm(record.utm_campaign),token:record.token,city:validCityId(record.city)}};
 }
 
 const encoder=new TextEncoder();
@@ -166,7 +173,7 @@ export async function hitRateLimit(db:D1Like,key:string,now:Date,limit=PLEDGE_RA
   return Number(row?.count||0)<=limit;
 }
 
-export async function recordPledge(db:D1Like,input:Pick<PledgeInput,'country'|'lang'|'src'>&Partial<Pick<PledgeInput,'utmSource'|'utmCampaign'>>,now:Date):Promise<void> {
+export async function recordPledge(db:D1Like,input:Pick<PledgeInput,'country'|'lang'|'src'>&Partial<Pick<PledgeInput,'utmSource'|'utmCampaign'|'city'>>,now:Date):Promise<void> {
   const day=now.toISOString().slice(0,10);
   const upsert='INSERT INTO pledge_counts (dimension, bucket, count) VALUES (?, ?, 1) ON CONFLICT(dimension, bucket) DO UPDATE SET count = count + 1';
   await db.batch([
@@ -182,6 +189,16 @@ export async function recordPledge(db:D1Like,input:Pick<PledgeInput,'country'|'l
       .bind(day,normalizeUtm(input.utmSource),normalizeUtm(input.utmCampaign),input.country),
     db.prepare('INSERT INTO pledge_meta (id, updated) VALUES (1, ?) ON CONFLICT(id) DO UPDATE SET updated = excluded.updated').bind(now.toISOString()),
   ]);
+  // "Your light" (4 Dec, migration 0014): one aggregate count per catalogue city, written after the main batch so a missing
+  // table (worker deployed before the migration) never loses the pledge itself. Nothing about the city is logged.
+  const city=validCityId(input.city);
+  if(city) {
+    try {
+      await db.prepare('INSERT INTO pledge_city (city_id, count) VALUES (?, 1) ON CONFLICT(city_id) DO UPDATE SET count = count + 1').bind(city).run();
+    } catch {
+      console.error('Pledge city not counted.');
+    }
+  }
 }
 
 export interface PledgeTotals {total:number;countries:number;updated:string|null}
@@ -194,18 +211,23 @@ export async function readTotals(db:D1Like):Promise<PledgeTotals> {
   return {total:Number(total?.count||0),countries:Number(countries?.n||0),updated:meta?.updated||null};
 }
 
-export interface PledgeMap {total:number;countryCount:number;countries:Array<{code:string}>}
+export interface PledgeMap {total:number;countryCount:number;countries:Array<{code:string}>;cities:Array<{id:string;n?:number}>}
 /**
  * Public map data (/api/pledges/map, site brief 30 Nov §B): only the codes of countries with at least one pledge,
  * sorted, never a per-country number (so a small country does not point at one family). "none" is not a country.
  */
-export async function readMap(db:D1Like):Promise<PledgeMap> {
-  const [total,{results}]=await Promise.all([
+export async function readMap(db:D1Like,opts:{cityCounts?:boolean}={}):Promise<PledgeMap> {
+  const [total,{results},cityRows]=await Promise.all([
     db.prepare("SELECT count FROM pledge_counts WHERE dimension = 'total' AND bucket = 'all'").first<{count:number}>(),
     db.prepare("SELECT bucket FROM pledge_counts WHERE dimension = 'country' AND bucket <> 'none' AND count > 0 ORDER BY bucket").all<{bucket:string}>(),
+    // "Your light" (4 Dec): only cities with at least CITY_MIN_PLEDGES pledges; before migration 0014 simply none.
+    db.prepare('SELECT city_id, count FROM pledge_city WHERE count >= ? ORDER BY city_id').bind(CITY_MIN_PLEDGES).all<{city_id:string;count:number}>()
+      .catch(()=>({results:[] as Array<{city_id:string;count:number}>})),
   ]);
   const countries=results.map((row)=>String(row.bucket)).filter((code)=>PLEDGE_COUNTRIES.has(code)).map((code)=>({code}));
-  return {total:Number(total?.count||0),countryCount:countries.length,countries};
+  const cities=cityRows.results.filter((row)=>validCityId(row.city_id)===row.city_id&&Number(row.count)>=CITY_MIN_PLEDGES)
+    .map((row)=>(opts.cityCounts?{id:row.city_id,n:Number(row.count)}:{id:row.city_id}));
+  return {total:Number(total?.count||0),countryCount:countries.length,countries,cities};
 }
 
 /**
@@ -271,11 +293,11 @@ export const PUBLIC_READ={'Access-Control-Allow-Origin':'*','Access-Control-Allo
 
 export interface PledgeDeps {now?:()=>Date;fetcher?:typeof fetch}
 
-/** Handles /api/pledge, /api/pledges, /api/pledges/map and /api/pledge/country. Returns null for every other path. */
+/** Handles /api/pledge, /api/pledges, /api/pledges/map, /api/pledges/where and /api/pledge/country. Returns null for every other path. */
 export async function handlePledgeApi(request:Request,env:PledgeEnv,deps:PledgeDeps={}):Promise<Response|null> {
   const url=new URL(request.url);
   const path=url.pathname.replace(/\/+$/,'');
-  if(!['/api/pledge','/api/pledges','/api/pledges/map','/api/pledge/country'].includes(path))return null;
+  if(!['/api/pledge','/api/pledges','/api/pledges/map','/api/pledges/where','/api/pledge/country'].includes(path))return null;
   const now=deps.now?deps.now():new Date();
 
   if(path==='/api/pledges') {
@@ -299,12 +321,12 @@ export async function handlePledgeApi(request:Request,env:PledgeEnv,deps:PledgeD
     // Same public rules as /api/pledges (no cookies, no referrer, CORS *, 30 s edge cache); /api/pledges keeps its shape.
     if(request.method==='OPTIONS')return new Response(null,{status:204,headers:{...PUBLIC_READ,'Access-Control-Max-Age':'86400'}});
     if(request.method!=='GET'&&request.method!=='HEAD')return json({error:'method_not_allowed'},405,{...PUBLIC_READ,Allow:'GET'});
-    const unavailable=()=>json({total:null,countryCount:null,countries:[],error:'unavailable'},503,{...PUBLIC_READ,'Cache-Control':'no-store'});
+    const unavailable=()=>json({total:null,countryCount:null,countries:[],cities:[],error:'unavailable'},503,{...PUBLIC_READ,'Cache-Control':'no-store'});
     if(!env.PLEDGES_DB)return unavailable();
     try {
       const cache=request.method==='GET'?(globalThis as {caches?:{default?:Cache}}).caches?.default:undefined;
       if(cache){const hit=await cache.match(request);if(hit)return hit;}
-      const response=json(await readMap(env.PLEDGES_DB),200,{...PUBLIC_READ,'Cache-Control':'public, max-age=30'});
+      const response=json(await readMap(env.PLEDGES_DB,{cityCounts:env.PLEDGE_CITY_COUNTS==='1'}),200,{...PUBLIC_READ,'Cache-Control':'public, max-age=30'});
       if(cache)await cache.put(request,response.clone());
       return response;
     } catch(error) {
@@ -313,13 +335,23 @@ export async function handlePledgeApi(request:Request,env:PledgeEnv,deps:PledgeD
     }
   }
 
+  if(path==='/api/pledges/where') {
+    // "Your light" (4 Dec): the NEAREST catalogue city to Cloudflare's network estimate, to pre-fill the optional city field.
+    // Computed per request from request.cf; nothing is stored or logged, and the browser may change it.
+    if(request.method==='OPTIONS')return new Response(null,{status:204,headers:{...PUBLIC_READ,'Access-Control-Max-Age':'86400'}});
+    if(request.method!=='GET')return json({error:'method_not_allowed'},405,{...PUBLIC_READ,Allow:'GET'});
+    const cf=(request as Request&{cf?:CfLike}).cf;
+    return json({city:suggestCity(cf)},200,{...PUBLIC_READ,'Cache-Control':'private, no-store',Vary:'*'});
+  }
+
   if(path==='/api/pledge/country') {
     // Only the visitor's own coarse country (Cloudflare edge), to pre-fill the optional field. Nothing is stored.
     if(request.method==='OPTIONS')return new Response(null,{status:204,headers:{...PUBLIC_READ,'Access-Control-Max-Age':'86400'}});
     if(request.method!=='GET')return json({error:'method_not_allowed'},405,{...PUBLIC_READ,Allow:'GET'});
-    const cf=(request as Request&{cf?:{country?:unknown}}).cf;
+    const cf=(request as Request&{cf?:CfLike}).cf;
     const country=typeof cf?.country==='string'&&PLEDGE_COUNTRIES.has(cf.country.toUpperCase())?cf.country.toUpperCase():null;
-    return json({country},200,{...PUBLIC_READ,'Cache-Control':'private, no-store',Vary:'*'});
+    // "Your light" (4 Dec): the same nearest-catalogue-city suggestion as /api/pledges/where, so the page needs no extra GET.
+    return json({country,city:suggestCity(cf)},200,{...PUBLIC_READ,'Cache-Control':'private, no-store',Vary:'*'});
   }
 
   // POST /api/pledge
