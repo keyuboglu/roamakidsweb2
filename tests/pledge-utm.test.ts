@@ -67,8 +67,8 @@ describe('normalizeUtm',()=>{
 describe('parsePledgeBody with utm',()=>{
   it('accepts utm_source and utm_campaign (optional) and still rejects every other extra key',()=>{
     expect(parsePledgeBody({lang:'es',token:'t',utm_source:'Meta',utm_campaign:'gs-latam',src:'ad-x'}))
-      .toEqual({ok:true,value:{lang:'es',country:'none',src:'ad-x',utmSource:'meta',utmCampaign:'gs-latam',token:'t'}});
-    expect(parsePledgeBody({lang:'en',token:'t',utm_source:'meta'})).toEqual({ok:true,value:{lang:'en',country:'none',src:'direct',utmSource:'meta',utmCampaign:'none',token:'t'}});
+      .toEqual({ok:true,value:{lang:'es',country:'none',src:'ad-x',utmSource:'meta',utmCampaign:'gs-latam',token:'t',city:null}});
+    expect(parsePledgeBody({lang:'en',token:'t',utm_source:'meta'})).toEqual({ok:true,value:{lang:'en',country:'none',src:'direct',utmSource:'meta',utmCampaign:'none',token:'t',city:null}});
     expect(parsePledgeBody({lang:'en',token:'t',utm_campaign:'free text here'})).toMatchObject({ok:true,value:{utmSource:'none',utmCampaign:'other'}});
     for(const key of ['utm_medium','utm_term','utm_content','gclid','fbclid','name','email'])
       expect(parsePledgeBody({lang:'en',token:'t',utm_source:'meta',[key]:'x'})).toEqual({ok:false,error:'unexpected_field'});

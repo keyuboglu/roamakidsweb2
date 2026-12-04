@@ -20,8 +20,14 @@ An adult-organized, one-time ROAMA Kids campaign built with Next.js, TypeScript,
   `npx wrangler d1 execute <pledge-db-name> [--env staging] --remote --command "SELECT dimension, bucket, count FROM pledge_counts ORDER BY dimension, count DESC"`
 - `GET /api/pledges/map` → `{total, countryCount, countries:[{code}]}`: only the codes of countries with ≥ 1 pledge ("none"
   excluded), never a per-country number. Same public headers and 30 s edge cache as `/api/pledges` (site live map, brief 30 Nov §B).
-- `GET /api/pledge/country` → `{country}` from Cloudflare's `cf.country` for the visitor's own request (pre-fills the optional
-  field on roama.tech; not stored, `no-store`).
+  "Your light" (4 Dec, migration 0014): plus `cities:[{id}]`, catalogue city ids with **≥ 3** pledges only (privacy floor);
+  `n` (the count) only when `PLEDGE_CITY_COUNTS=1` (default off).
+- `GET /api/pledge/country` → `{country, city}` from Cloudflare's `cf.country` for the visitor's own request (pre-fills the optional
+  field on roama.tech; not stored, `no-store`). `city` = the nearest catalogue id (`lib/pledge-cities.ts`) or null; the same
+  value alone is at `GET /api/pledges/where` → `{city}`. The raw cf city/coordinates are never stored or logged.
+- `POST /api/pledge` accepts an optional `city` (catalogue id from `lib/light-cities.json`, a copy of roama.tech's
+  `src/config/light-cities.json`); an unknown id is dropped and the pledge still counts. Stored only as `pledge_city(city_id, count)`.
+  Apply `d1/pledges/0014_pledge_city.sql` before the worker (the worker survives without it: the city is then not counted).
 - Staging: `npm run cf:build && npx wrangler deploy --env staging` → `roama-signal-quest-staging` (workers.dev only, no cron,
   no DATABASE_URL, own D1 `roama-signal-quest-staging-pledges`, Turnstile TEST secret). Schema: `d1/pledges/0001_init.sql`.
 - Production (needs Kerem's approval): create the D1 database, apply the schema, add the `PLEDGES_DB` binding at top level,

@@ -176,18 +176,19 @@ describe('input validation',()=>{
     expect(parsePledgeBody({lang:'en',country:'Narnia',token:'t'})).toEqual({ok:false,error:'invalid_country'});
     expect(parsePledgeBody({lang:'en',token:'t',name:'Ada'})).toEqual({ok:false,error:'unexpected_field'});
     expect(parsePledgeBody({lang:'en'})).toEqual({ok:false,error:'missing_token'});
-    expect(parsePledgeBody({lang:'pt',country:'br',token:'t'})).toEqual({ok:true,value:{lang:'pt',country:'BR',src:'direct',utmSource:'none',utmCampaign:'none',token:'t'}});
+    expect(parsePledgeBody({lang:'pt',country:'br',token:'t'})).toEqual({ok:true,value:{lang:'pt',country:'BR',src:'direct',utmSource:'none',utmCampaign:'none',token:'t',city:null}});
   });
 
   it('exposes only the visitor\'s own coarse country, uncached',async()=>{
     const request=new Request('https://staging.example/api/pledge/country');
     Object.defineProperty(request,'cf',{value:{country:'BR',city:'São Paulo',latitude:'-23.5'}});
     const response=await handlePledgeApi(request,env) as Response;
-    expect(await response.json()).toEqual({country:'BR'});
+    // + city (Your light, 4 Dec): the nearest catalogue id only, never the raw cf values.
+    expect(await response.json()).toEqual({country:'BR',city:'sao-paulo-br'});
     expect(response.headers.get('Cache-Control')).toBe('private, no-store');
     expect(response.headers.get('Set-Cookie')).toBeNull();
     const unknown=await handlePledgeApi(new Request('https://staging.example/api/pledge/country'),env) as Response;
-    expect(await unknown.json()).toEqual({country:null});
+    expect(await unknown.json()).toEqual({country:null,city:null});
   });
 
   it('ignores every other path',async()=>{
@@ -288,15 +289,17 @@ describe('public map data /api/pledges/map (site brief 30 Nov §B)',()=>{
     const response=await map();
     expect(response.status).toBe(200);
     const text=await response.text();
-    expect(JSON.parse(text)).toEqual({total:6,countryCount:2,countries:[{code:'BR'},{code:'TR'}]});
+    expect(JSON.parse(text)).toEqual({total:6,countryCount:2,countries:[{code:'BR'},{code:'TR'}],cities:[],glow:['TR']});
+    // Kerem 4 Dec: glow = codes with >= 3 pledges (TR 3, BR 1), still no per-country number.
     // No per-country number anywhere: TR has 3 pledges, BR 1, "none" 2.
     for(const entry of JSON.parse(text).countries)expect(Object.keys(entry)).toEqual(['code']);
     expect(text).not.toMatch(/none|count"|"3"|:3[,}]|src|lang|updated/);
+    expect(JSON.parse(text).glow.every((code:unknown)=>typeof code==='string')).toBe(true);
   });
 
   it('uses the same public headers as /api/pledges (CORS *, no referrer, no cookies, 30 s cache)',async()=>{
     const response=await map();
-    expect(await response.json()).toEqual({total:0,countryCount:0,countries:[]});
+    expect(await response.json()).toEqual({total:0,countryCount:0,countries:[],cities:[],glow:[]});
     expect(response.headers.get('Access-Control-Allow-Origin')).toBe('*');
     expect(response.headers.get('Referrer-Policy')).toBe('no-referrer');
     expect(response.headers.get('Cache-Control')).toBe('public, max-age=30');
@@ -319,9 +322,9 @@ describe('public map data /api/pledges/map (site brief 30 Nov §B)',()=>{
     const cache={match:async(r:Request)=>store2.get(r.url)?.clone(),put:async(r:Request,res:Response)=>{store2.set(r.url,res);}};
     vi.stubGlobal('caches',{default:cache});
     try {
-      expect(await (await map()).json()).toEqual({total:0,countryCount:0,countries:[]});
+      expect(await (await map()).json()).toEqual({total:0,countryCount:0,countries:[],cities:[],glow:[]});
       await pledge({country:'TR',lang:'tr'});
-      expect(await (await map()).json()).toEqual({total:0,countryCount:0,countries:[]});
+      expect(await (await map()).json()).toEqual({total:0,countryCount:0,countries:[],cities:[],glow:[]});
     } finally {vi.unstubAllGlobals();}
   });
 });
