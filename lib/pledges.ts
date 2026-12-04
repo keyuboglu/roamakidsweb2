@@ -55,6 +55,21 @@ VE VG VI VN VU WF WS YE YT ZA ZM ZW`.split(/\s+/));
  */
 export const SOURCE_PATTERNS:readonly RegExp[]=Object.freeze([/^lead-[a-z0-9-]+$/,/^(fb|tg|wa|rd)-[a-z0-9-]+$/,/^ad-[a-z0-9-]+$/]);
 export const SOURCE_PATTERN_MAX=30;
+
+/**
+ * "Invite 3 families" (Kerem brief 5 Dec): a personal invite code made in the inviter's browser (crypto.getRandomValues),
+ * "inv-" + 10 lowercase base32 characters. A pledge with such a src counts in ONE per-src bucket, "invite" (the codes are
+ * never per-src buckets), plus +1 for that code in invite_joins (migration 0015). Nothing else about the join is stored.
+ */
+export const INVITE_CODE=/^inv-[a-z2-7]{10}$/;
+export const INVITE_SOURCE='invite';
+export const INVITES_MAX_CODES=3;
+/** The code itself (lower-cased) when value is a valid invite code, else null. */
+export function inviteCode(value:unknown):string|null {
+  if(typeof value!=='string')return null;
+  const code=value.trim().toLowerCase();
+  return INVITE_CODE.test(code)?code:null;
+}
 // 10 → 25 (Kerem, 30 Nov): schools, libraries and mobile carriers share one network address.
 export const PLEDGE_RATE_LIMIT_PER_DAY=25;
 export const PLEDGE_RATE_TTL_MS=24*60*60*1000;
@@ -86,7 +101,7 @@ export interface PledgeEnv {
 }
 
 /** city: a catalogue id (lib/light-cities.json) or null. Unknown ids are dropped silently; the pledge still counts. */
-export interface PledgeInput {country:string;lang:PledgeLang;src:string;utmSource:string;utmCampaign:string;token:string;city:string|null}
+export interface PledgeInput {country:string;lang:PledgeLang;src:string;utmSource:string;utmCampaign:string;token:string;city:string|null;invite?:string|null}
 
 /**
  * utm_source / utm_campaign (Kerem 2 Dec): optional, for the admin-only UTM report (pledge_utm, migration 0009).
@@ -108,6 +123,7 @@ export function normalizeSource(value:unknown):string {
   if(typeof value!=='string')return 'other';
   const src=value.trim().toLowerCase();
   if(PLEDGE_SOURCES.includes(src))return src;
+  if(INVITE_CODE.test(src))return INVITE_SOURCE;
   return src.length<=SOURCE_PATTERN_MAX&&SOURCE_PATTERNS.some((pattern)=>pattern.test(src))?src:'other';
 }
 
@@ -128,8 +144,11 @@ export function parsePledgeBody(body:unknown):{ok:true;value:PledgeInput}|{ok:fa
   const country=normalizeCountry(record.country);
   if(country===null)return {ok:false,error:'invalid_country'};
   if(typeof record.token!=='string'||record.token.length<1||record.token.length>2048)return {ok:false,error:'missing_token'};
+  const invite=inviteCode(record.src);
   return {ok:true,value:{country,lang:record.lang as PledgeLang,src:normalizeSource(record.src),
-    utmSource:normalizeUtm(record.utm_source),utmCampaign:normalizeUtm(record.utm_campaign),token:record.token,city:validCityId(record.city)}};
+    utmSource:normalizeUtm(record.utm_source),utmCampaign:normalizeUtm(record.utm_campaign),token:record.token,city:validCityId(record.city),
+    // Only present for an invite pledge, so every other parsed body keeps its shape.
+    ...(invite?{invite}:{})}};
 }
 
 const encoder=new TextEncoder();
@@ -173,7 +192,7 @@ export async function hitRateLimit(db:D1Like,key:string,now:Date,limit=PLEDGE_RA
   return Number(row?.count||0)<=limit;
 }
 
-export async function recordPledge(db:D1Like,input:Pick<PledgeInput,'country'|'lang'|'src'>&Partial<Pick<PledgeInput,'utmSource'|'utmCampaign'|'city'>>,now:Date):Promise<void> {
+export async function recordPledge(db:D1Like,input:Pick<PledgeInput,'country'|'lang'|'src'>&Partial<Pick<PledgeInput,'utmSource'|'utmCampaign'|'city'|'invite'>>,now:Date):Promise<void> {
   const day=now.toISOString().slice(0,10);
   const upsert='INSERT INTO pledge_counts (dimension, bucket, count) VALUES (?, ?, 1) ON CONFLICT(dimension, bucket) DO UPDATE SET count = count + 1';
   await db.batch([
@@ -199,6 +218,34 @@ export async function recordPledge(db:D1Like,input:Pick<PledgeInput,'country'|'l
       console.error('Pledge city not counted.');
     }
   }
+  // "Invite 3 families" (5 Dec, migration 0015): +1 for the invite code only (no IP, no time, no link to this pledge),
+  // outside the main batch like pledge_city. Nothing about the code is logged.
+  const invite=inviteCode(input.invite);
+  if(invite) {
+    try {
+      await db.prepare('INSERT INTO invite_joins (code, count) VALUES (?, 1) ON CONFLICT(code) DO UPDATE SET count = count + 1').bind(invite).run();
+    } catch {
+      console.error('Invite join not counted.');
+    }
+  }
+}
+
+/** Parses ?codes=a,b,c: 1..INVITES_MAX_CODES valid invite codes, else null. Duplicates keep their position. */
+export function parseInviteCodes(value:string|null):string[]|null {
+  if(value===null||value.length>200)return null;
+  const parts=value.split(',');
+  if(parts.length<1||parts.length>INVITES_MAX_CODES)return null;
+  const codes=parts.map((part)=>inviteCode(part));
+  return codes.every((code):code is string=>code!==null)?codes:null;
+}
+
+/** joined[i] = true when at least one pledge came in through codes[i]. Booleans only, never the count. */
+export async function readInviteJoins(db:D1Like,codes:string[]):Promise<boolean[]> {
+  const unique=[...new Set(codes)];
+  const {results}=await db.prepare(`SELECT code FROM invite_joins WHERE count > 0 AND code IN (${unique.map(()=>'?').join(', ')})`)
+    .bind(...unique).all<{code:string}>();
+  const joined=new Set(results.map((row)=>String(row.code)));
+  return codes.map((code)=>joined.has(code));
 }
 
 export interface PledgeTotals {total:number;countries:number;updated:string|null}
@@ -298,11 +345,11 @@ export const PUBLIC_READ={'Access-Control-Allow-Origin':'*','Access-Control-Allo
 
 export interface PledgeDeps {now?:()=>Date;fetcher?:typeof fetch}
 
-/** Handles /api/pledge, /api/pledges, /api/pledges/map, /api/pledges/where and /api/pledge/country. Returns null for every other path. */
+/** Handles /api/pledge, /api/pledges, /api/pledges/map, /api/pledges/where, /api/pledge/country and /api/invites. Returns null for every other path. */
 export async function handlePledgeApi(request:Request,env:PledgeEnv,deps:PledgeDeps={}):Promise<Response|null> {
   const url=new URL(request.url);
   const path=url.pathname.replace(/\/+$/,'');
-  if(!['/api/pledge','/api/pledges','/api/pledges/map','/api/pledges/where','/api/pledge/country'].includes(path))return null;
+  if(!['/api/pledge','/api/pledges','/api/pledges/map','/api/pledges/where','/api/pledge/country','/api/invites'].includes(path))return null;
   const now=deps.now?deps.now():new Date();
 
   if(path==='/api/pledges') {
@@ -347,6 +394,23 @@ export async function handlePledgeApi(request:Request,env:PledgeEnv,deps:PledgeD
     if(request.method!=='GET')return json({error:'method_not_allowed'},405,{...PUBLIC_READ,Allow:'GET'});
     const cf=(request as Request&{cf?:CfLike}).cf;
     return json({city:suggestCity(cf)},200,{...PUBLIC_READ,'Cache-Control':'private, no-store',Vary:'*'});
+  }
+
+  if(path==='/api/invites') {
+    // "Invite 3 families" (5 Dec): has anyone joined through my invite codes? Booleans only, never a count; no edge cache,
+    // no logging of the codes (only the inviter's browser knows them).
+    const headers={...PUBLIC_READ,'Cache-Control':'private, no-store'};
+    if(request.method==='OPTIONS')return new Response(null,{status:204,headers:{...PUBLIC_READ,'Access-Control-Max-Age':'86400'}});
+    if(request.method!=='GET')return json({error:'method_not_allowed'},405,{...headers,Allow:'GET'});
+    const codes=parseInviteCodes(url.searchParams.get('codes'));
+    if(!codes)return json({error:'invalid_codes'},400,headers);
+    if(!env.PLEDGES_DB)return json({joined:codes.map(()=>false),error:'unavailable'},503,headers);
+    try {
+      return json({joined:await readInviteJoins(env.PLEDGES_DB,codes)},200,headers);
+    } catch {
+      // Before migration 0015 (or any read error): nobody joined yet as far as the page can tell. Codes are not logged.
+      return json({joined:codes.map(()=>false)},200,headers);
+    }
   }
 
   if(path==='/api/pledge/country') {
