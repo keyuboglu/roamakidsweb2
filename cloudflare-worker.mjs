@@ -38,7 +38,7 @@ async function maintainPrivacy(connectionString) {
 
 const cloudflareWorker={
   ...worker,
-  // The Great Signal pledges (/api/pledge, /api/pledges, /api/pledges/map, /api/pledges/where, /api/pledge/country) run before Next.js: no middleware,
+  // The Great Signal pledges (/api/pledge, /api/pledges, /api/pledges/map, /api/pledges/where, /api/pledge/country, /api/invites) run before Next.js: no middleware,
   // no cookies, aggregate D1 counters only (lib/pledges.ts).
   async fetch(request,env,ctx) {
     // Old URLs Google still lists as 404 (Search Console, Kerem 3 Dec): 301 to their replacements.
