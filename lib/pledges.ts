@@ -211,7 +211,9 @@ export async function readTotals(db:D1Like):Promise<PledgeTotals> {
   return {total:Number(total?.count||0),countries:Number(countries?.n||0),updated:meta?.updated||null};
 }
 
-export interface PledgeMap {total:number;countryCount:number;countries:Array<{code:string}>;cities:Array<{id:string;n?:number}>}
+export interface PledgeMap {total:number;countryCount:number;countries:Array<{code:string}>;cities:Array<{id:string;n?:number}>;glow:string[]}
+/** Kerem 4 Dec: one participation light per country, only where at least this many real pledges exist (no number shown). */
+export const PLEDGE_GLOW_MIN=3;
 /**
  * Public map data (/api/pledges/map, site brief 30 Nov §B): only the codes of countries with at least one pledge,
  * sorted, never a per-country number (so a small country does not point at one family). "none" is not a country.
@@ -219,15 +221,18 @@ export interface PledgeMap {total:number;countryCount:number;countries:Array<{co
 export async function readMap(db:D1Like,opts:{cityCounts?:boolean}={}):Promise<PledgeMap> {
   const [total,{results},cityRows]=await Promise.all([
     db.prepare("SELECT count FROM pledge_counts WHERE dimension = 'total' AND bucket = 'all'").first<{count:number}>(),
-    db.prepare("SELECT bucket FROM pledge_counts WHERE dimension = 'country' AND bucket <> 'none' AND count > 0 ORDER BY bucket").all<{bucket:string}>(),
+    db.prepare("SELECT bucket, count FROM pledge_counts WHERE dimension = 'country' AND bucket <> 'none' AND count > 0 ORDER BY bucket").all<{bucket:string;count:number}>(),
     // "Your light" (4 Dec): only cities with at least CITY_MIN_PLEDGES pledges; before migration 0014 simply none.
     db.prepare('SELECT city_id, count FROM pledge_city WHERE count >= ? ORDER BY city_id').bind(CITY_MIN_PLEDGES).all<{city_id:string;count:number}>()
       .catch(()=>({results:[] as Array<{city_id:string;count:number}>})),
   ]);
-  const countries=results.map((row)=>String(row.bucket)).filter((code)=>PLEDGE_COUNTRIES.has(code)).map((code)=>({code}));
+  const known=results.filter((row)=>PLEDGE_COUNTRIES.has(String(row.bucket)));
+  const countries=known.map((row)=>({code:String(row.bucket)}));
+  // glow: codes only (never the per-country number), for countries with >= PLEDGE_GLOW_MIN pledges.
+  const glow=known.filter((row)=>Number(row.count)>=PLEDGE_GLOW_MIN).map((row)=>String(row.bucket));
   const cities=cityRows.results.filter((row)=>validCityId(row.city_id)===row.city_id&&Number(row.count)>=CITY_MIN_PLEDGES)
     .map((row)=>(opts.cityCounts?{id:row.city_id,n:Number(row.count)}:{id:row.city_id}));
-  return {total:Number(total?.count||0),countryCount:countries.length,countries,cities};
+  return {total:Number(total?.count||0),countryCount:countries.length,countries,cities,glow};
 }
 
 /**

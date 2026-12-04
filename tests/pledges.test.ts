@@ -289,15 +289,17 @@ describe('public map data /api/pledges/map (site brief 30 Nov §B)',()=>{
     const response=await map();
     expect(response.status).toBe(200);
     const text=await response.text();
-    expect(JSON.parse(text)).toEqual({total:6,countryCount:2,countries:[{code:'BR'},{code:'TR'}],cities:[]});
+    expect(JSON.parse(text)).toEqual({total:6,countryCount:2,countries:[{code:'BR'},{code:'TR'}],cities:[],glow:['TR']});
+    // Kerem 4 Dec: glow = codes with >= 3 pledges (TR 3, BR 1), still no per-country number.
     // No per-country number anywhere: TR has 3 pledges, BR 1, "none" 2.
     for(const entry of JSON.parse(text).countries)expect(Object.keys(entry)).toEqual(['code']);
     expect(text).not.toMatch(/none|count"|"3"|:3[,}]|src|lang|updated/);
+    expect(JSON.parse(text).glow.every((code:unknown)=>typeof code==='string')).toBe(true);
   });
 
   it('uses the same public headers as /api/pledges (CORS *, no referrer, no cookies, 30 s cache)',async()=>{
     const response=await map();
-    expect(await response.json()).toEqual({total:0,countryCount:0,countries:[],cities:[]});
+    expect(await response.json()).toEqual({total:0,countryCount:0,countries:[],cities:[],glow:[]});
     expect(response.headers.get('Access-Control-Allow-Origin')).toBe('*');
     expect(response.headers.get('Referrer-Policy')).toBe('no-referrer');
     expect(response.headers.get('Cache-Control')).toBe('public, max-age=30');
@@ -320,9 +322,9 @@ describe('public map data /api/pledges/map (site brief 30 Nov §B)',()=>{
     const cache={match:async(r:Request)=>store2.get(r.url)?.clone(),put:async(r:Request,res:Response)=>{store2.set(r.url,res);}};
     vi.stubGlobal('caches',{default:cache});
     try {
-      expect(await (await map()).json()).toEqual({total:0,countryCount:0,countries:[],cities:[]});
+      expect(await (await map()).json()).toEqual({total:0,countryCount:0,countries:[],cities:[],glow:[]});
       await pledge({country:'TR',lang:'tr'});
-      expect(await (await map()).json()).toEqual({total:0,countryCount:0,countries:[],cities:[]});
+      expect(await (await map()).json()).toEqual({total:0,countryCount:0,countries:[],cities:[],glow:[]});
     } finally {vi.unstubAllGlobals();}
   });
 });
