@@ -1,7 +1,7 @@
 import {readFileSync} from 'node:fs';
 import {DatabaseSync} from 'node:sqlite';
 import {beforeEach,describe,expect,it} from 'vitest';
-import {LINE_MAX,checkLine,hasBlockedWord} from '@/lib/glow-filter';
+import {LINE_MAX,checkLine} from '@/lib/glow-filter';
 import {GLOW_MONTH_MIN,handleGlowsApi,readGlows,type GlowsEnv} from '@/lib/glows';
 import {handlePledgeApi,parsePledgeBody,type D1Like,type D1StatementLike} from '@/lib/pledges';
 
@@ -51,17 +51,15 @@ describe('line filter',()=>{
     expect(checkLine('   ')).toEqual({ok:true,text:null});
     expect(checkLine('  two   spaces\n')).toEqual({ok:true,text:'two spaces'});
   });
-  it('rejects names, email, @, #, links, phone numbers, profanity / hate words, too long',()=>{
+  it('refuses only: too long, email, links, phone numbers (no word lists, no name rules: a person reads every line)',()=>{
     const cases:Array<[string,string]>=[
-      ['x'.repeat(LINE_MAX+1),'too_long'],['write me at mum@example.com','email'],['follow @roama','at'],['#love','hash'],
-      ['see https://x.example','link'],['visit www.example.org','link'],['example.com rocks','link'],['call 0532 123 45 67','phone'],
-      ['+1 (555) 123-4567','phone'],['My name is Ana','name'],['Benim adım Ayşe','name'],['Adım Mehmet','name'],['me llamo Lucía','name'],
-      ['meu nome é João','name'],['ich heiße Lena','name'],['je m\'appelle Chloé','name'],['this is shit','word'],['s h i t','word'],
-      ['f.u.c.k.i.n.g day','word'],['siktir','word'],['mierda','word'],['caralho','word'],['Scheiße','word'],['putain','word'],
+      ['x'.repeat(LINE_MAX+1),'too_long'],['write me at mum@example.com','email'],['see https://x.example','link'],
+      ['visit www.example.org','link'],['example.com rocks','link'],['call 0532 123 45 67','phone'],['+1 (555) 123-4567','phone'],
     ];
     for(const [text,reason] of cases)expect(checkLine(text),text).toEqual({ok:false,reason});
     expect(checkLine(42)).toEqual({ok:false,reason:'too_long'});
-    expect(hasBlockedWord('Stamina, constant, Picasso, got it')).toBe(false);
+    // Not refused automatically (they wait as pending like every line; a person decides).
+    for(const text of ['My name is Ana','#love','follow @roama','x'.repeat(LINE_MAX)])expect(checkLine(text).ok,text).toBe(true);
   });
 });
 
@@ -78,13 +76,14 @@ describe('pledge with a line',()=>{
     expect(response.status).toBe(200);
     expect((await response.json()).line).toBe('pending');
     const rows=store.raw.prepare('SELECT * FROM glow_lines').all();
+    expect(store.raw.prepare("SELECT name FROM sqlite_master WHERE name LIKE 'pledge_counts_month%'").all()).toEqual([]);
     expect(rows).toEqual([{id:1,month:'2026-12',text:'Bu dakikada denizi düşündüm.',lang:'tr',country:'TR',city:'istanbul-tr',status:'pending'}]);
     expect(JSON.stringify(store.raw.prepare('SELECT * FROM pledge_rate').all())).not.toContain('10.9.0');
   });
   it('a rejected line answers 400 line_rejected + reason and counts nothing',async()=>{
-    const response=await pledge({line:'my name is Ana'});
+    const response=await pledge({line:'my number is 0532 123 45 67'});
     expect(response.status).toBe(400);
-    expect(await response.json()).toEqual({error:'line_rejected',reason:'name'});
+    expect(await response.json()).toEqual({error:'line_rejected',reason:'phone'});
     expect(store.raw.prepare('SELECT COUNT(*) AS n FROM glow_lines').get()).toEqual({n:0});
     expect(store.raw.prepare("SELECT COUNT(*) AS n FROM pledge_counts WHERE dimension = 'total'").get()).toEqual({n:0});
   });
@@ -97,7 +96,7 @@ describe('pledge with a line',()=>{
     expect(store.raw.prepare('SELECT COUNT(*) AS n FROM glow_lines').get()).toEqual({n:5});
     expect(store.raw.prepare("SELECT count FROM pledge_counts WHERE dimension = 'total'").get()).toEqual({count:7});
   });
-  it('a worker before migration 0016 still counts the pledge (line not saved, month not counted)',async()=>{
+  it('a worker before migration 0016 still counts the pledge (line not saved)',async()=>{
     store=sqliteD1(BASE);
     env={...env,PLEDGES_DB:store.db};
     const body=await (await pledge({country:'TR',line:'denizi'})).json();
@@ -108,22 +107,11 @@ describe('pledge with a line',()=>{
 });
 
 describe('monthly lights',()=>{
-  it('the migration counts every earlier pledge as 2026-12 and is idempotent',()=>{
-    const raw=new DatabaseSync(':memory:');
-    for(const file of BASE)raw.exec(readFileSync(new URL(`../d1/pledges/${file}`,import.meta.url),'utf8'));
-    raw.exec("INSERT INTO pledge_counts VALUES ('country','TR',4),('country','DE',1),('country','none',9),('total','all',14); INSERT INTO pledge_city VALUES ('istanbul-tr',3)");
-    const migration=readFileSync(new URL('../d1/pledges/0016_world_glows.sql',import.meta.url),'utf8');
-    raw.exec(migration);
-    raw.exec("UPDATE pledge_counts_month SET count = count + 2 WHERE bucket = 'TR'");
-    raw.exec(migration);
-    expect(raw.prepare('SELECT * FROM pledge_counts_month ORDER BY dimension, bucket').all()).toEqual([
-      {month:'2026-12',dimension:'city',bucket:'istanbul-tr',count:3},
-      {month:'2026-12',dimension:'country',bucket:'DE',count:1},
-      {month:'2026-12',dimension:'country',bucket:'TR',count:6},
-    ]);
-  });
-  it('counts country and city per UTC month; GET /api/glows shows only >= 3 per month, no numbers',async()=>{
-    for(let i=0;i<GLOW_MONTH_MIN;i+=1)await pledge({country:'TR',city:'istanbul-tr'});
+  it('lights per UTC month come from the existing pledge_daily counters; >= 3 per month, no numbers; November counts as December',async()=>{
+    clock=new Date('2026-11-30T10:00:00Z');
+    await pledge({country:'TR',city:'istanbul-tr'});
+    clock=new Date('2026-12-05T10:00:00Z');
+    for(let i=1;i<GLOW_MONTH_MIN;i+=1)await pledge({country:'TR',city:'istanbul-tr'});
     await pledge({country:'DE'});
     await pledge({country:'none'});
     clock=new Date('2027-01-21T15:00:00Z');
@@ -133,7 +121,7 @@ describe('monthly lights',()=>{
     expect(response.headers.get('Access-Control-Allow-Origin')).toBe('*');
     expect(response.headers.get('Set-Cookie')).toBeNull();
     expect(await response.json()).toEqual({months:[
-      {month:'2026-12',glow:['TR'],cities:['istanbul-tr'],lines:[]},
+      {month:'2026-12',glow:['TR'],cities:[],lines:[]},
       {month:'2027-01',glow:['DE'],cities:[],lines:[]},
     ]});
   });

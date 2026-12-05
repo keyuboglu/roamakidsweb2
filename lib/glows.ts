@@ -2,11 +2,13 @@
  * "The world glows a little more each month" (Kerem brief 5 Dec 2026, migration 0016). Website only, never the app.
  *
  * Public (no cookies, no referrer, CORS *, edge-cached):
- *   GET /api/glows -> {months:[{month:"YYYY-MM", glow:[ISO2…], cities:[catalogue id…], lines:[{text,country,city}]}]}
- *     glow / cities: per UTC month only the codes / ids with >= GLOW_MONTH_MIN pledges that month, never a number.
+ *   GET /api/glows -> {months:[{month:"YYYY-MM", glow:[ISO2…], cities:[], lines:[{text,country,city}]}]}
+ *     glow: per UTC month the ISO2 codes with >= GLOW_MONTH_MIN real pledges that month, from the existing pledge_daily counters
+ *     (no new write path for lights), never a number. cities: always [] (there are no per-day city counters; kept for the shape).
  *     lines: approved lines only (newest first, at most LINES_PER_MONTH per month), city / country, never a name.
  *     Cache-Control public, max-age=60, s-maxage=300 + the Cloudflare edge cache, so a 21 Dec peak reads D1 rarely.
- *   The line itself is written with the pledge (POST /api/pledge {…, line}, lib/pledges.ts): filtered (lib/glow-filter.ts),
+ *   The line itself is written with the pledge (POST /api/pledge {…, line}, lib/pledges.ts): links / emails / phones / > 120 refused
+ *   (lib/glow-filter.ts), NO automatic approval: every stored line waits for a person in /admin/lines;
  *   rate-limited per daily network hash (LINE_RATE_LIMIT_PER_DAY, "line:" key space of pledge_rate, rows deleted after 24 h)
  *   and stored as 'pending'. No IP is ever stored.
  * Admin (X-Admin-Key = ADMIN_KEY, >= 32 chars, else 404; nothing is cached):
@@ -27,6 +29,7 @@ export const LINES_ADMIN_PATH='/api/admin/lines';
 export const LINES_ADMIN_PAGE='/admin/lines';
 export const LINES_ADMIN_SCRIPT='/admin/lines.js';
 export const GLOW_MONTH_MIN=3;
+export const FIRST_MONTH='2026-12';
 export const LINES_PER_MONTH=30;
 export const LINE_RATE_LIMIT_PER_DAY=5;
 export const LINE_STATUSES=['pending','approved','rejected'] as const;
@@ -36,8 +39,11 @@ export interface GlowMonth {month:string;glow:string[];cities:string[];lines:Arr
 
 export async function readGlows(db:D1Like):Promise<GlowMonth[]> {
   const [lights,lines]=await Promise.all([
-    db.prepare('SELECT month, dimension, bucket FROM pledge_counts_month WHERE count >= ? ORDER BY month, dimension, bucket').bind(GLOW_MONTH_MIN)
-      .all<{month:string;dimension:string;bucket:string}>(),
+    // Real pledges per UTC month from the existing daily counters (pledge_daily, migration 0003): no new write path for lights.
+    // Pledges before 1 Dec 2026 (the first days of the pledge) count as December 2026 (Kerem 5 Dec).
+    db.prepare(`SELECT CASE WHEN day < '${FIRST_MONTH}-01' THEN '${FIRST_MONTH}' ELSE substr(day, 1, 7) END AS month, country AS bucket, SUM(count) AS n
+      FROM pledge_daily WHERE country <> 'none' GROUP BY 1, 2 HAVING SUM(count) >= ? ORDER BY 1, 2`).bind(GLOW_MONTH_MIN)
+      .all<{month:string;bucket:string}>(),
     db.prepare("SELECT month, text, country, city FROM glow_lines WHERE status = 'approved' ORDER BY month, id DESC")
       .all<{month:string;text:string;country:string;city:string|null}>(),
   ]);
@@ -48,8 +54,7 @@ export async function readGlows(db:D1Like):Promise<GlowMonth[]> {
   };
   for(const row of lights.results) {
     if(!isMonth(row.month))continue;
-    if(row.dimension==='country'&&PLEDGE_COUNTRIES.has(row.bucket))of(row.month).glow.push(row.bucket);
-    else if(row.dimension==='city'&&validCityId(row.bucket)===row.bucket)of(row.month).cities.push(row.bucket);
+    if(PLEDGE_COUNTRIES.has(row.bucket))of(row.month).glow.push(row.bucket);
   }
   for(const row of lines.results) {
     if(!isMonth(row.month))continue;

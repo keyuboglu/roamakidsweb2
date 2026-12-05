@@ -17,7 +17,7 @@
 
 import {CITY_MIN_PLEDGES,suggestCity,validCityId,type CfLike} from './pledge-cities';
 import {checkLine,type LineReason} from './glow-filter';
-import {insertPendingLine,recordPledgeMonth} from './glow-store';
+import {insertPendingLine} from './glow-store';
 
 export const PLEDGE_LANGS=['en','tr','es','pt','de','fr'] as const;
 export type PledgeLang=typeof PLEDGE_LANGS[number];
@@ -151,8 +151,9 @@ export function parsePledgeBody(body:unknown):{ok:true;value:PledgeInput}|{ok:fa
   if(country===null)return {ok:false,error:'invalid_country'};
   if(typeof record.token!=='string'||record.token.length<1||record.token.length>2048)return {ok:false,error:'missing_token'};
   const invite=inviteCode(record.src);
-  // "Leave one line" (5 Dec): checked BEFORE Turnstile and the rate limit, so a rejected line costs nothing and the visitor can
-  // change it; the pledge is then not counted either (the page shows why). Empty / missing = no line.
+  // "Leave one line" (5 Dec): checked BEFORE Turnstile and the rate limit, so a refused line (link, email, phone, > 120) costs
+  // nothing and the visitor can change it; the pledge is then not counted either (the page shows why). Empty / missing = no line.
+  // Every other line is stored as pending: nothing is ever published without a person approving it.
   const line=checkLine(record.line);
   if(!line.ok)return {ok:false,error:'line_rejected',reason:line.reason};
   return {ok:true,value:{country,lang:record.lang as PledgeLang,src:normalizeSource(record.src),
@@ -230,9 +231,6 @@ export async function recordPledge(db:D1Like,input:Pick<PledgeInput,'country'|'l
   }
   // "Invite 3 families" (5 Dec, migration 0015): +1 for the invite code only (no IP, no time, no link to this pledge),
   // outside the main batch like pledge_city. Nothing about the code is logged.
-  // "The world glows a little more each month" (5 Dec, migration 0016): the same country / city +1 per UTC month, outside the
-  // main batch (never throws).
-  await recordPledgeMonth(db,{country:input.country,city},now);
   const invite=inviteCode(input.invite);
   if(invite) {
     try {
