@@ -16,6 +16,8 @@
  */
 
 import {CITY_MIN_PLEDGES,suggestCity,validCityId,type CfLike} from './pledge-cities';
+import {checkLine,type LineReason} from './glow-filter';
+import {insertPendingLine,recordPledgeMonth} from './glow-store';
 
 export const PLEDGE_LANGS=['en','tr','es','pt','de','fr'] as const;
 export type PledgeLang=typeof PLEDGE_LANGS[number];
@@ -101,7 +103,11 @@ export interface PledgeEnv {
 }
 
 /** city: a catalogue id (lib/light-cities.json) or null. Unknown ids are dropped silently; the pledge still counts. */
-export interface PledgeInput {country:string;lang:PledgeLang;src:string;utmSource:string;utmCampaign:string;token:string;city:string|null;invite?:string|null}
+export interface PledgeInput {country:string;lang:PledgeLang;src:string;utmSource:string;utmCampaign:string;token:string;city:string|null;invite?:string|null;
+  /** "Leave one line" (Kerem 5 Dec): an already-filtered line (lib/glow-filter.ts), only present when one was sent. */
+  line?:string}
+/** Daily limit of stored lines per daily network hash ("line:" key space of pledge_rate), on top of the pledge limit. */
+export const LINE_RATE_LIMIT_PER_DAY=5;
 
 /**
  * utm_source / utm_campaign (Kerem 2 Dec): optional, for the admin-only UTM report (pledge_utm, migration 0009).
@@ -135,20 +141,24 @@ export function normalizeCountry(value:unknown):string|null {
 }
 
 /** Validates the JSON body. Returns an error code instead of throwing. */
-export function parsePledgeBody(body:unknown):{ok:true;value:PledgeInput}|{ok:false;error:string} {
+export function parsePledgeBody(body:unknown):{ok:true;value:PledgeInput}|{ok:false;error:string;reason?:LineReason} {
   if(!body||typeof body!=='object'||Array.isArray(body))return {ok:false,error:'invalid_body'};
   const record=body as Record<string,unknown>;
-  const allowed=new Set(['country','lang','src','token','utm_source','utm_campaign','city']);
+  const allowed=new Set(['country','lang','src','token','utm_source','utm_campaign','city','line']);
   if(Object.keys(record).some((key)=>!allowed.has(key)))return {ok:false,error:'unexpected_field'};
   if(typeof record.lang!=='string'||!(PLEDGE_LANGS as readonly string[]).includes(record.lang))return {ok:false,error:'invalid_lang'};
   const country=normalizeCountry(record.country);
   if(country===null)return {ok:false,error:'invalid_country'};
   if(typeof record.token!=='string'||record.token.length<1||record.token.length>2048)return {ok:false,error:'missing_token'};
   const invite=inviteCode(record.src);
+  // "Leave one line" (5 Dec): checked BEFORE Turnstile and the rate limit, so a rejected line costs nothing and the visitor can
+  // change it; the pledge is then not counted either (the page shows why). Empty / missing = no line.
+  const line=checkLine(record.line);
+  if(!line.ok)return {ok:false,error:'line_rejected',reason:line.reason};
   return {ok:true,value:{country,lang:record.lang as PledgeLang,src:normalizeSource(record.src),
     utmSource:normalizeUtm(record.utm_source),utmCampaign:normalizeUtm(record.utm_campaign),token:record.token,city:validCityId(record.city),
     // Only present for an invite pledge, so every other parsed body keeps its shape.
-    ...(invite?{invite}:{})}};
+    ...(invite?{invite}:{}),...(line.text?{line:line.text}:{})}};
 }
 
 const encoder=new TextEncoder();
@@ -220,6 +230,9 @@ export async function recordPledge(db:D1Like,input:Pick<PledgeInput,'country'|'l
   }
   // "Invite 3 families" (5 Dec, migration 0015): +1 for the invite code only (no IP, no time, no link to this pledge),
   // outside the main batch like pledge_city. Nothing about the code is logged.
+  // "The world glows a little more each month" (5 Dec, migration 0016): the same country / city +1 per UTC month, outside the
+  // main batch (never throws).
+  await recordPledgeMonth(db,{country:input.country,city},now);
   const invite=inviteCode(input.invite);
   if(invite) {
     try {
@@ -440,9 +453,10 @@ export async function handlePledgeApi(request:Request,env:PledgeEnv,deps:PledgeD
     body=JSON.parse(text);
   } catch {return json({error:'invalid_json'},400,cors);}
   const parsed=parsePledgeBody(body);
-  if(!parsed.ok)return json({error:parsed.error},400,cors);
+  if(!parsed.ok)return json({error:parsed.error,...(parsed.reason?{reason:parsed.reason}:{})},400,cors);
 
   const address=request.headers.get('CF-Connecting-IP')||'unknown';
+  let lineState:'pending'|'rate_limited'|'not_saved'|null=null;
   try {
     const key=await dailyNetworkKey(env.PLEDGE_HASH_SECRET,address,now);
     if(!await hitRateLimit(env.PLEDGES_DB,key,now))return json({error:'rate_limited'},429,{...cors,'Retry-After':'3600'});
@@ -450,6 +464,17 @@ export async function handlePledgeApi(request:Request,env:PledgeEnv,deps:PledgeD
     const expected=(env.TURNSTILE_EXPECTED_HOSTNAMES||'').split(',').map((host)=>host.trim()).filter(Boolean);
     if(!check.success||(expected.length&&!expected.includes(check.hostname||'')))return json({error:'verification_failed'},403,cors);
     await recordPledge(env.PLEDGES_DB,parsed.value,now);
+    // "Leave one line" (5 Dec): stored as pending after the pledge is counted; its own daily limit; a failure never fails the
+    // pledge. The line text is never logged.
+    if(parsed.value.line) {
+      try {
+        lineState=await hitRateLimit(env.PLEDGES_DB,`line:${key}`,now,LINE_RATE_LIMIT_PER_DAY)?'pending':'rate_limited';
+        if(lineState==='pending')await insertPendingLine(env.PLEDGES_DB,{text:parsed.value.line,lang:parsed.value.lang,country:parsed.value.country,city:validCityId(parsed.value.city)},now);
+      } catch {
+        lineState='not_saved';
+        console.error('Line not saved.');
+      }
+    }
   } catch(error) {
     console.error('Pledge failed:',error instanceof Error?error.message:'unknown');
     return json({error:'unavailable'},503,cors);
@@ -460,5 +485,5 @@ export async function handlePledgeApi(request:Request,env:PledgeEnv,deps:PledgeD
   try {totals=await readTotals(env.PLEDGES_DB);} catch(error) {
     console.error('Pledge totals unavailable after a recorded pledge:',error instanceof Error?error.message:'unknown');
   }
-  return json({ok:true,...totals},200,cors);
+  return json({ok:true,...totals,...(lineState?{line:lineState}:{})},200,cors);
 }

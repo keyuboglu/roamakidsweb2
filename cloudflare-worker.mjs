@@ -1,6 +1,7 @@
 import worker from './.open-next/worker.js';
 import pg from 'pg';
 import {handlePledgeApi} from './lib/pledges.ts';
+import {handleGlowsApi} from './lib/glows.ts';
 import {handleHostsApi,purgeHostEmails} from './lib/hosts.ts';
 import {handleGrownupsApi,purgeGrownups} from './lib/grownups.ts';
 import {handleEventsApi,purgeEventsList} from './lib/events-list.ts';
@@ -46,6 +47,9 @@ const cloudflareWorker={
     if(legacyResponse)return legacyResponse;
     const pledgeResponse=await handlePledgeApi(request,env);
     if(pledgeResponse)return pledgeResponse;
+    // The world glows a little more each month (Kerem 5 Dec): GET /api/glows (cached), admin /api/admin/lines + /admin/lines.
+    const glowsResponse=await handleGlowsApi(request,env);
+    if(glowsResponse)return glowsResponse;
     const hostsResponse=await handleHostsApi(request,env);
     if(hostsResponse)return hostsResponse;
     // "ROAMA for grown-ups" waitlist (roama.tech/grown-ups, Kerem 1 Dec): POST /api/grownups + admin /api/admin/grownups.
