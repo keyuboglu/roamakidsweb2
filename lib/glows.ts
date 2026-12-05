@@ -75,6 +75,7 @@ button{cursor:pointer}
 ul{list-style:none;padding:0;margin:0}
 li{border-top:1px solid var(--line);padding:12px 0;display:grid;gap:6px}
 .meta{color:var(--muted);font-size:14px}
+.actions{display:flex;flex-wrap:wrap;gap:8px}
 .text{font-size:18px;overflow-wrap:anywhere}
 .approved .meta b{color:var(--ok)}.rejected .meta b{color:var(--no)}
 [hidden]{display:none!important}
@@ -103,7 +104,7 @@ const ADMIN_JS=`(() => {
     const meta = document.createElement("div"); meta.className = "meta";
     const state = document.createElement("b"); state.textContent = line.status;
     meta.append(state, " · " + line.month + " · " + line.lang + " · " + line.country + (line.city ? " · " + line.city : "") + " · #" + line.id);
-    const actions = document.createElement("div");
+    const actions = document.createElement("div"); actions.className = "actions";
     [["approved", "Approve"], ["rejected", "Reject"], ["pending", "Back to pending"]].forEach(([status, label]) => {
       if (status === line.status) return;
       const button = document.createElement("button"); button.type = "button"; button.textContent = label;
