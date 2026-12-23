@@ -22,6 +22,15 @@ An adult-organized, one-time ROAMA Kids campaign built with Next.js, TypeScript,
   excluded), never a per-country number. Same public headers and 30 s edge cache as `/api/pledges` (site live map, brief 30 Nov §B).
   "Your light" (4 Dec, migration 0014): plus `cities:[{id}]`, catalogue city ids with **≥ 3** pledges only (privacy floor);
   `n` (the count) only when `PLEDGE_CITY_COUNTS=1` (default off).
+- Every monthly event (23 Dec, migration 0017; `lib/minute-month.ts`, `lib/event-results.ts`): `POST /api/pledge` takes an optional
+  `event` (`great-hug-2027-01`); `GET /api/pledges?event=` and `/api/pledges/map?event=` answer for that event's month and repeat it
+  as `month`. Counts are kept per **month**, so renaming an event never splits them. No `event`, or December 2026, = the old tables.
+  A month opens 75 days before and closes on the 22nd at 06:00 UTC (the last 18:00 on Earth): then 409 `event_closed`.
+- Archive: on the 23rd the daily cron writes the finished month's totals once into `event_results` (no data = no row; December 2026
+  never: it did not take place). `GET /api/results` is public (totals, countries, cities ≥ 3), `GET /api/admin/results` has the
+  breakdown; `participation` stays `null`: a pledge is not proof that somebody took part.
+- Order for a release: `d1/pledges/0017_event_pledges.sql` (additive) → worker → site. Without 0017 a monthly pledge answers 503 and
+  is not counted anywhere; the old December endpoints keep working.
 - `GET /api/pledge/country` → `{country, city}` from Cloudflare's `cf.country` for the visitor's own request (pre-fills the optional
   field on roama.tech; not stored, `no-store`). `city` = the nearest catalogue id (`lib/pledge-cities.ts`) or null; the same
   value alone is at `GET /api/pledges/where` → `{city}`. The raw cf city/coordinates are never stored or logged.
