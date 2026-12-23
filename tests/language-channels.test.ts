@@ -76,7 +76,7 @@ describe('separate public language channels',()=>{
       expect(markup).toContain('href="https://roama.tech/explorer-kit?utm_source=signalquest"');
       expect(markup).not.toContain('/teacher-pack.pdf');
       expect(markup).not.toContain('/packs/2026-11.pdf');
-      expect(markup).toContain(language==='tr'?'Öğretmenler için: Büyük İşaret sınıf paketi':'For teachers: The Great Signal class pack');
+      expect(markup).toContain(language==='tr'?'Öğretmenler için: okullar ve kulüpler':'For teachers: free printables and activities');
       expect(markup).toContain(language==='tr'?'Aileler için: Keşif Kiti':'For families: Explorer Kit');
     }
   });
@@ -129,15 +129,16 @@ describe('separate public language channels',()=>{
     for(const text of texts){expect(text.toLowerCase()).not.toContain('screen-free');expect(text).not.toContain('ekransız');}
   });
 
-  it('links the top bar to the Great Signal home on roama.tech in each language',()=>{
+  it("links the top bar to The World's Minute Day on roama.tech in each language, with no single event named",()=>{
     const en=render('en',createElement(LanguageSwitch));
-    expect(en).toContain('Dec 20–22');
-    expect(en).toContain('part of the Great Signal');
-    expect(en).toContain('href="https://roama.tech/great-signal?utm_source=signalquest"');
+    expect(en).toContain('Every 21st');
+    expect(en).toContain('The World’s Minute Day');
+    expect(en).toContain('href="https://roama.tech/events?utm_source=signalquest"');
     const tr=render('tr',createElement(LanguageSwitch));
-    expect(tr).toContain('20–22 Aralık');
-    expect(tr).toContain('Büyük İşaret’in bir parçası');
-    expect(tr).toContain('href="https://roama.tech/tr/great-signal?utm_source=signalquest"');
+    expect(tr).toContain('Her ayın 21’i');
+    expect(tr).toContain('senin saatinle 18:00');
+    expect(tr).toContain('href="https://roama.tech/tr/events?utm_source=signalquest"');
+    for(const markup of [en,tr])expect(markup).not.toMatch(/great-signal|Great Signal|Büyük İşaret/);
     for(const markup of [en,tr])for(const word of ['screen-free','fox','torch','flashlight'])expect(markup.toLowerCase()).not.toContain(word);
   });
 

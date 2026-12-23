@@ -182,7 +182,7 @@ export default function Quest({initialData=empty}:{initialData?:Campaign}) {
         <p>{t('No student account, name, email or other student data is requested or needed.','Öğrenci hesabı, adı, e-postası veya başka bir öğrenci verisi istenmez ya da gerekmez.')}</p>
       </div>
       <nav className="teacher-pack-links" aria-label={t('Teacher and family resources','Öğretmen ve aile kaynakları')}>
-        <a href="https://roama.tech/educators?utm_source=signalquest" target="_blank" rel="noreferrer">{t('For teachers: The Great Signal class pack','Öğretmenler için: Büyük İşaret sınıf paketi')} ↗</a>
+        <a href="https://roama.tech/educators?utm_source=signalquest" target="_blank" rel="noreferrer">{t('For teachers: free printables and activities','Öğretmenler için: okullar ve kulüpler')} ↗</a>
         <a href="https://roama.tech/explorer-kit?utm_source=signalquest" target="_blank" rel="noreferrer">{t('For families: Explorer Kit','Aileler için: Keşif Kiti')} ↗</a>
       </nav>
     </section>

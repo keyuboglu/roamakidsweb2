@@ -3,7 +3,7 @@
 import {usePathname} from 'next/navigation';
 import {useLanguage} from '@/components/FunnelPreferences';
 import {localizedPath,type Language} from '@/lib/funnel';
-import GreatSignalStrip from '@/components/GreatSignalStrip';
+import MinuteDayStrip from '@/components/MinuteDayStrip';
 
 export default function LanguageSwitch() {
   const language=useLanguage();
@@ -15,7 +15,7 @@ export default function LanguageSwitch() {
   }
 
   return <div className="language-bar">
-    <GreatSignalStrip/>
+    <MinuteDayStrip/>
     <span className="language-label">{language==='tr'?'Dil':'Language'}</span>
     <nav aria-label={language==='tr'?'Dil seçimi':'Language selection'}>
       <a href={localizedPath(pathname,'tr')} lang="tr" aria-current={language==='tr'?'true':undefined} onClick={event=>preserveUrl(event,'tr')}>Türkçe</a>
