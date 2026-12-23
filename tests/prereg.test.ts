@@ -10,7 +10,7 @@ import {handlePledgeApi,type D1Like,type D1StatementLike} from '@/lib/pledges';
 import {handleEventsApi} from '@/lib/events-list';
 import {handleGrownupsApi} from '@/lib/grownups';
 
-const ALL=['0001_init.sql','0002_hosts.sql','0003_daily.sql','0004_host_lead_code.sql','0005_grownups.sql','0006_grownups_tr_marketing.sql','0007_lists_send_hold.sql','0008_events_list.sql','0009_pledge_utm.sql','0010_prereg.sql','0012_events_chosen_country.sql'];
+const ALL=['0001_init.sql','0002_hosts.sql','0003_daily.sql','0004_host_lead_code.sql','0005_grownups.sql','0006_grownups_tr_marketing.sql','0007_lists_send_hold.sql','0008_events_list.sql','0009_pledge_utm.sql','0010_prereg.sql','0012_events_chosen_country.sql','0016_invited_by_ambassadors.sql'];
 function sqliteD1(files=ALL):{db:D1Like;raw:DatabaseSync} {
   const raw=new DatabaseSync(':memory:');
   for(const file of files)raw.exec(readFileSync(new URL(`../d1/pledges/${file}`,import.meta.url),'utf8'));
@@ -75,6 +75,12 @@ describe('parsePreregBody',()=>{
     for(const src of ['home','great-signal','events','event-page','next-band','pledge','host','direct'])expect(normalizePreregSource(src)).toBe(src);
     expect(normalizePreregSource('ad-meta-tr')).toBe('ad-meta-tr');
     expect(normalizePreregSource('LEAD-rock-club-abcd')).toBe('lead-rock-club-abcd');
+    // Kerem 23 Dec: gh-, city-, tkp-, b2b-, kit-, form- too; prefix + "-" + at most 27 of a-z 0-9 -.
+    for(const src of ['kit-en','gh-us-01','city-izmir','tkp-3','b2b-x','form-paris'])expect(normalizePreregSource(src)).toBe(src);
+    for(const prefix of ['ad','lead','gh','city','tkp','b2b','kit','form']) {
+      expect(normalizePreregSource(`${prefix}-${'x'.repeat(27)}`)).toBe(`${prefix}-${'x'.repeat(27)}`);
+      for(const bad of [`${prefix}-${'x'.repeat(28)}`,`${prefix}-`,prefix,`${prefix}-a_b`,`x${prefix}-a`])expect(normalizePreregSource(bad)).toBe('other');
+    }
     expect(normalizePreregSource('tiktok-en')).toBe('other');
     expect(normalizePreregSource(`ad-${'x'.repeat(30)}`)).toBe('other');
     expect(normalizePreregSource('')).toBe('direct');
@@ -83,6 +89,12 @@ describe('parsePreregBody',()=>{
 });
 
 describe('POST /api/prereg',()=>{
+  it('a ?src=kit-en sign-up is stored and reported as kit-en',async()=>{
+    expect((await post({...valid,src:'kit-en'})).status).toBe(200);
+    expect(rows()[0]).toMatchObject({src:'kit-en'});
+    expect((await (await admin()).json()).events[0].src).toEqual({'kit-en':1});
+  });
+
   it('stores one row with the normalised fields, edge country bucket and UTC day; no IP or token',async()=>{
     const response=await post({...valid,utm_source:'meta',utm_campaign:'gh-tr'});
     expect(response.status).toBe(200);

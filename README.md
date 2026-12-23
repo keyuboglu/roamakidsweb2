@@ -45,6 +45,11 @@ An adult-organized, one-time ROAMA Kids campaign built with Next.js, TypeScript,
   INSERT needs the column) and shown in the admin host list. The page turns it into
   `roama.tech[/<lang>]/great-signal?src=lead-<code>` + a personal poster QR. `src=host` (the generic poster QR) and
   `src=lead-*` are counted per source (admin breakdown and daily report only).
+- Invited by (23 Dec, migration 0016): `POST /api/hosts` takes an optional `invited_by_host_code` (another host's code, with or
+  without `lead-`; letters, digits, hyphen, at most 21 characters, the longest code the worker makes). An unknown code is stored
+  as `unverified` ("doğrulanmadı" in the CSV), never refused. CSV: `GET /api/admin/hosts?status=pending&format=csv`.
+- Ambassador applications (23 Dec, migration 0016): `POST /api/ambassadors`, admin `/api/admin/ambassadors`; contract in
+  `lib/ambassadors.ts`. **404 until `AMBASSADORS_ENABLED="true"`** (staging only until the privacy text covers it).
 - `GET /api/hosts` → `{total, hosts:[{name, type, city, country}]}` with **approved** entries only, and `{total:null, hosts:[]}`
   until at least 10 are approved. The contact email and website are never public.
 - Contact emails are used only for one thank-you and are **deleted on 31 January 2027** (Kerem, 30 Nov 2026): the daily cron

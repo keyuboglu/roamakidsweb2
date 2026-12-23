@@ -6,6 +6,7 @@ import {handleGrownupsApi,purgeGrownups} from './lib/grownups.ts';
 import {handleEventsApi,purgeEventsList} from './lib/events-list.ts';
 import {handleListsUnsubscribe} from './lib/lists.ts';
 import {handlePreregApi,purgePrereg} from './lib/prereg.ts';
+import {handleAmbassadorsApi,purgeAmbassadors} from './lib/ambassadors.ts';
 import {handleTapsApi} from './lib/taps.ts';
 import {handleVideosApi,purgeVideos} from './lib/videos.ts';
 import {handleLegacyRedirect} from './lib/legacy-redirects.ts';
@@ -59,6 +60,9 @@ const cloudflareWorker={
     // Monthly event pre-registration (The World's Minute Day, Kerem 3 Dec): POST /api/prereg, GET /api/prereg/count, admin /api/admin/prereg.
     const preregResponse=await handlePreregApi(request,env);
     if(preregResponse)return preregResponse;
+    // Ambassador applications (/events, Kerem 23 Dec): 404 until AMBASSADORS_ENABLED="true" (production: after the privacy text).
+    const ambassadorsResponse=await handleAmbassadorsApi(request,env);
+    if(ambassadorsResponse)return ambassadorsResponse;
     // Reminder tap counts (Kerem 3 Dec): POST /api/taps (aggregate +1, 204), admin /api/admin/taps.
     const tapsResponse=await handleTapsApi(request,env);
     if(tapsResponse)return tapsResponse;
@@ -78,6 +82,8 @@ const cloudflareWorker={
       ctx.waitUntil(purgeEventsList(env.PLEDGES_DB,new Date()));
       // Monthly event pre-registration: until unsubscribe, at the latest 31 Dec 2027.
       ctx.waitUntil(purgePrereg(env.PLEDGES_DB,new Date()));
+      // Ambassador applications: at the latest 31 Dec 2027 (proposal).
+      ctx.waitUntil(purgeAmbassadors(env.PLEDGES_DB,new Date()));
       // Family video submissions: until withdrawn, at the latest 31 Dec 2027.
       ctx.waitUntil(purgeVideos(env.PLEDGES_DB,new Date()));
     }

@@ -19,10 +19,14 @@
  *   e.g. great-hug-2027-01). Without it the entry is for The Great Signal (HOST_DEFAULT_EVENT, the only event before this
  *   change), so the host-kit page keeps working unchanged. Stored in hosts.event; the admin list returns it (older rows
  *   with NULL are reported as HOST_DEFAULT_EVENT).
+ * - Invited by (Kerem 23 Dec, migration 0016): optional `invited_by_host_code` (another host's invite code, with or without
+ *   its "lead-" prefix). An unknown code is never refused: it is stored with invited_by_status 'unverified'. The answer never
+ *   says whether the code exists. Admin list + CSV (GET /api/admin/hosts?format=csv) carry both.
  * - Contact emails are deleted on 31 January 2027 (Kerem, 30 Nov 2026): the daily cron and every host request after
  *   that date set contact_email to NULL (purgeHostEmails).
  */
 import {PLEDGE_COUNTRIES,PLEDGE_LANGS,PUBLIC_READ,dailyNetworkKey,hitRateLimit,json,originAllowed,readBreakdown,readDaily,dailyCsv,readUtm,utmCsv,verifyTurnstile,type D1Like,type PledgeEnv} from './pledges';
+import {csvCell} from './lists';
 
 export const HOST_TYPES=['school','library','municipality','club','other'] as const;
 export const HOSTS_MIN_PUBLIC=10;
@@ -65,7 +69,18 @@ export function makeLeadCode(name:string,suffix:string=randomLeadSuffix()):strin
   if(code.length>LEAD_CODE_MAX||!LEAD_CODE_PATTERN.test(code))throw new Error('invalid lead code');
   return code;
 }
-export interface HostInput {name:string;type:typeof HOST_TYPES[number];city:string;country:string;website:string|null;email:string;lang:string;token:string;event:string}
+/** "Invited by": the inviting host's code without "lead-". Codes made by makeLeadCode are at most 16 + 1 + 4 = 21 characters. */
+export const INVITED_BY_MAX=LEAD_SLUG_MAX+5;
+export const INVITED_BY_PATTERN=/^[a-z0-9-]+$/;
+/** null = left empty, undefined = not a code (letters, digits, hyphen only). */
+export function normalizeInvitedBy(value:unknown):string|null|undefined {
+  if(value===undefined||value===null)return null;
+  if(typeof value!=='string')return undefined;
+  const code=value.trim().toLowerCase().replace(/^lead-/,'');
+  if(!code)return null;
+  return code.length<=INVITED_BY_MAX&&INVITED_BY_PATTERN.test(code)?code:undefined;
+}
+export interface HostInput {name:string;type:typeof HOST_TYPES[number];city:string;country:string;website:string|null;email:string;lang:string;token:string;event:string;invitedBy:string|null}
 
 /** Collapses whitespace and removes control characters. Markup characters are kept as text; the site never uses innerHTML. */
 export function cleanText(value:unknown,max:number):string|null {
@@ -90,7 +105,7 @@ const EMAIL=/^[^\s@<>()[\]\\,;:"]+@[^\s@<>()[\]\\,;:"]+\.[a-z]{2,}$/i;
 export function parseHostBody(body:unknown):{ok:true;value:HostInput}|{ok:false;error:string} {
   if(!body||typeof body!=='object'||Array.isArray(body))return {ok:false,error:'invalid_body'};
   const record=body as Record<string,unknown>;
-  const allowed=new Set(['name','type','city','country','website','email','lang','token','event']);
+  const allowed=new Set(['name','type','city','country','website','email','lang','token','event','invited_by_host_code']);
   if(Object.keys(record).some((key)=>!allowed.has(key)))return {ok:false,error:'unexpected_field'};
   const name=cleanText(record.name,LIMITS.name);
   if(!name)return {ok:false,error:'invalid_name'};
@@ -108,12 +123,24 @@ export function parseHostBody(body:unknown):{ok:true;value:HostInput}|{ok:false;
   if(typeof record.token!=='string'||!record.token||record.token.length>2048)return {ok:false,error:'missing_token'};
   const event=record.event===undefined||record.event===null||record.event===''?HOST_DEFAULT_EVENT:record.event;
   if(!isEventCode(event))return {ok:false,error:'invalid_event'};
-  return {ok:true,value:{name,type:type as HostInput['type'],city,country,website,email,lang:record.lang,token:record.token,event}};
+  const invitedBy=normalizeInvitedBy(record.invited_by_host_code);
+  if(invitedBy===undefined)return {ok:false,error:'invalid_invited_by'};
+  return {ok:true,value:{name,type:type as HostInput['type'],city,country,website,email,lang:record.lang,token:record.token,event,invitedBy}};
 }
 
 export async function purgeHostEmails(db:D1Like,now:Date):Promise<void> {
   if(now.getTime()<HOST_EMAIL_DELETE_AT)return;
   await db.prepare('UPDATE hosts SET contact_email = NULL, contact_deleted = 1 WHERE contact_email IS NOT NULL').run();
+}
+
+export interface HostAdminRow {id:string;name:string;type:string;city:string;country:string;website:string|null;email:string|null;lang:string;status:string;created:string;reviewed:string|null;leadCode:string|null;event:string;invitedBy:string|null;invitedByStatus:string|null}
+/** Words of invited_by_status in the CSV (the work order's own: an unknown code is "doğrulanmadı"). */
+export const INVITED_BY_LABELS:Record<string,string>={verified:'doğrulandı',unverified:'doğrulanmadı'};
+export function hostsCsv(rows:HostAdminRow[]):string {
+  const header=['id','name','type','city','country','website','email','lang','status','created','reviewed','lead_code','event','invited_by_host_code','invited_by_status'];
+  const lines=rows.map((row)=>[row.id,row.name,row.type,row.city,row.country,row.website,row.email,row.lang,row.status,row.created,row.reviewed,row.leadCode,row.event,row.invitedBy,row.invitedByStatus&&INVITED_BY_LABELS[row.invitedByStatus]]
+    .map((value)=>csvCell(value||'')).join(','));
+  return `${[header.join(','),...lines].join('\n')}\n`;
 }
 
 export interface PublicHosts {total:number|null;hosts:Array<{name:string;type:string;city:string;country:string}>}
@@ -166,7 +193,8 @@ export async function handleHostsApi(request:Request,env:HostEnv,deps:HostDeps={
     if(path==='/api/admin/hosts'&&request.method==='GET') {
       const status=url.searchParams.get('status')||'pending';
       if(!['pending','approved','rejected'].includes(status))return json({error:'invalid_status'},400,headers);
-      const {results}=await db.prepare('SELECT id, name, type, city, country, website, contact_email AS email, lang, status, created_day AS created, reviewed_day AS reviewed, lead_code AS leadCode, COALESCE(event, ?) AS event FROM hosts WHERE status = ? ORDER BY created_day, name').bind(HOST_DEFAULT_EVENT,status).all();
+      const {results}=await db.prepare('SELECT id, name, type, city, country, website, contact_email AS email, lang, status, created_day AS created, reviewed_day AS reviewed, lead_code AS leadCode, COALESCE(event, ?) AS event, invited_by AS invitedBy, invited_by_status AS invitedByStatus FROM hosts WHERE status = ? ORDER BY created_day, name').bind(HOST_DEFAULT_EVENT,status).all<HostAdminRow>();
+      if(url.searchParams.get('format')==='csv')return new Response(hostsCsv(results),{status:200,headers:{...headers,'Content-Type':'text/csv; charset=utf-8','Content-Disposition':`attachment; filename="hosts-${status}.csv"`}});
       return json({status,hosts:results},200,headers);
     }
     if(path==='/api/admin/hosts'&&request.method==='POST') {
@@ -208,15 +236,17 @@ export async function handleHostsApi(request:Request,env:HostEnv,deps:HostDeps={
     const expected=(env.TURNSTILE_EXPECTED_HOSTNAMES||'').split(',').map((host)=>host.trim()).filter(Boolean);
     if(!check.success||(expected.length&&!expected.includes(check.hostname||'')))return json({error:'verification_failed'},403,cors);
     await purgeHostEmails(db,now);
-    const {name,type,city,country,website,email,lang,event}=parsed.value;
+    const {name,type,city,country,website,email,lang,event,invitedBy}=parsed.value;
     const stored=now.getTime()>=HOST_EMAIL_DELETE_AT?null:email;
     const id=deps.id?deps.id():crypto.randomUUID();
+    const inviter=invitedBy?await db.prepare('SELECT 1 AS found FROM hosts WHERE lead_code = ?').bind(`lead-${invitedBy}`).first():null;
+    const invitedByStatus=invitedBy?(inviter?'verified':'unverified'):null;
     // A unique code per registration; on the (rare) UNIQUE collision a new random suffix is drawn.
     for(let attempt=1;;attempt+=1) {
       const leadCode=makeLeadCode(name,deps.leadSuffix?deps.leadSuffix():randomLeadSuffix());
       try {
-        await db.prepare('INSERT INTO hosts (id, name, type, city, country, website, contact_email, contact_deleted, lang, status, created_day, lead_code, event) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)')
-          .bind(id,name,type,city,country,website,stored,stored?0:1,lang,'pending',now.toISOString().slice(0,10),leadCode,event).run();
+        await db.prepare('INSERT INTO hosts (id, name, type, city, country, website, contact_email, contact_deleted, lang, status, created_day, lead_code, event, invited_by, invited_by_status) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)')
+          .bind(id,name,type,city,country,website,stored,stored?0:1,lang,'pending',now.toISOString().slice(0,10),leadCode,event,invitedBy,invitedByStatus).run();
         return json({ok:true,status:'pending',leadCode},200,cors);
       } catch(error) {
         if(attempt<LEAD_CODE_ATTEMPTS&&error instanceof Error&&/UNIQUE/i.test(error.message)&&/lead_code/i.test(error.message))continue;

@@ -6,8 +6,8 @@
  *
  * POST /api/prereg {email, consent:true, event, lang, country, role, src?, utm_source?, utm_campaign?, token}
  *   event: "<slug>-20YY-MM" (EVENT_CODE_PATTERN, <= 48 chars), so a new month needs no deploy. country: ISO2 from the pledge
- *   list or "none". role: family | institution. src: PREREG_SOURCES or an ad-/lead- code (<= 30 chars), missing = direct,
- *   else other. utm_*: normalizeUtm. Any other key = 400 unexpected_field. One row per (event, email): a repeat gets the
+ *   list or "none". role: family | institution. src: PREREG_SOURCES or a campaign code (PREREG_SOURCE_PATTERN: prefix + "-" +
+ *   at most 27 of a-z 0-9 -), missing = direct, else other. utm_*: normalizeUtm. Any other key = 400 unexpected_field. One row per (event, email): a repeat gets the
  *   same {ok:true} (no enumeration). Türkiye (edge country) = send_hold 'iys' (released by IYS_READY=true), Canada = 'casl'
  *   (held, no switch yet), same as the lists.
  * GET /api/prereg/count?event=<code> -> {event, total} (real count of stored rows, held ones included; CORS *, 60 s cache).
@@ -27,10 +27,11 @@ export const PREREG_PATH='/api/prereg';
 export const PREREG_COUNT_PATH='/api/prereg/count';
 export const PREREG_ADMIN_PATH='/api/admin/prereg';
 export const PREREG_ROLES=['family','institution'] as const;
-/** Closed source vocabulary (where on roama.tech the form was): missing = direct, anything else = other (plus ad-/lead-). */
+/** Closed source vocabulary (where on roama.tech the form was): missing = direct, anything else = other (plus campaign codes). */
 export const PREREG_SOURCES:readonly string[]=Object.freeze(['direct','home','great-signal','events','event-page','next-band','pledge','host','cal','wa-remind']);
-export const PREREG_SOURCE_PATTERNS:readonly RegExp[]=Object.freeze([/^ad-[a-z0-9-]+$/,/^lead-[a-z0-9-]+$/]);
-export const PREREG_SOURCE_MAX=30;
+/** Campaign codes (Kerem 23 Dec 2026: + gh, city, tkp, b2b, kit, form). Same rule in the site: public/site.js, src/i18n/prereg0312.js. */
+export const PREREG_SOURCE_PREFIXES:readonly string[]=Object.freeze(['ad','lead','gh','city','tkp','b2b','kit','form']);
+export const PREREG_SOURCE_PATTERN=new RegExp(`^(?:${PREREG_SOURCE_PREFIXES.join('|')})-[a-z0-9-]{1,27}$`);
 export const PREREG_RATE_LIMIT_PER_DAY=5;
 export const PREREG_DELETE_AT=Date.parse('2028-01-01T00:00:00Z');
 
@@ -41,7 +42,7 @@ export function normalizePreregSource(value:unknown):string {
   if(typeof value!=='string')return 'other';
   const src=value.trim().toLowerCase();
   if(PREREG_SOURCES.includes(src))return src;
-  return src.length<=PREREG_SOURCE_MAX&&PREREG_SOURCE_PATTERNS.some((pattern)=>pattern.test(src))?src:'other';
+  return PREREG_SOURCE_PATTERN.test(src)?src:'other';
 }
 
 export function parsePreregBody(body:unknown):{ok:true;value:PreregInput}|{ok:false;error:string} {
