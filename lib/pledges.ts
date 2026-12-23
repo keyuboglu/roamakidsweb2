@@ -12,9 +12,15 @@
  *   rate-limit row is deleted 24 hours after it was created.
  * - The browser keeps a localStorage flag so the same device does not press twice. The worker sets no cookie.
  *
+ * Every month (Kerem 23 Dec, migration 0017): an optional `event` code ("great-hug-2027-01") in the POST body and in
+ * GET /api/pledges?event= and /api/pledges/map?event= counts and reads that event's own month; the answer repeats `month`,
+ * so a page never shows another event's numbers. Without `event` (or with the December code) the December 2026 tables are
+ * used, unchanged. A month takes pledges from 75 days before its 21st until the last 6 PM on Earth, then 409 event_closed.
+ *
  * Storage is a dedicated D1 database (binding PLEDGES_DB), schema in d1/pledges/0001_init.sql.
  */
 
+import {LEGACY_MONTH,isEventCode,monthOf,monthOpen} from './minute-month';
 import {CITY_MIN_PLEDGES,suggestCity,validCityId,type CfLike} from './pledge-cities';
 
 export const PLEDGE_LANGS=['en','tr','es','pt','de','fr'] as const;
@@ -101,7 +107,7 @@ export interface PledgeEnv {
 }
 
 /** city: a catalogue id (lib/light-cities.json) or null. Unknown ids are dropped silently; the pledge still counts. */
-export interface PledgeInput {country:string;lang:PledgeLang;src:string;utmSource:string;utmCampaign:string;token:string;city:string|null;invite?:string|null}
+export interface PledgeInput {country:string;lang:PledgeLang;src:string;utmSource:string;utmCampaign:string;token:string;city:string|null;invite?:string|null;month?:string}
 
 /**
  * utm_source / utm_campaign (Kerem 2 Dec): optional, for the admin-only UTM report (pledge_utm, migration 0009).
@@ -138,8 +144,9 @@ export function normalizeCountry(value:unknown):string|null {
 export function parsePledgeBody(body:unknown):{ok:true;value:PledgeInput}|{ok:false;error:string} {
   if(!body||typeof body!=='object'||Array.isArray(body))return {ok:false,error:'invalid_body'};
   const record=body as Record<string,unknown>;
-  const allowed=new Set(['country','lang','src','token','utm_source','utm_campaign','city']);
+  const allowed=new Set(['country','lang','src','token','utm_source','utm_campaign','city','event']);
   if(Object.keys(record).some((key)=>!allowed.has(key)))return {ok:false,error:'unexpected_field'};
+  if(record.event!==undefined&&!isEventCode(record.event))return {ok:false,error:'invalid_event'};
   if(typeof record.lang!=='string'||!(PLEDGE_LANGS as readonly string[]).includes(record.lang))return {ok:false,error:'invalid_lang'};
   const country=normalizeCountry(record.country);
   if(country===null)return {ok:false,error:'invalid_country'};
@@ -147,8 +154,9 @@ export function parsePledgeBody(body:unknown):{ok:true;value:PledgeInput}|{ok:fa
   const invite=inviteCode(record.src);
   return {ok:true,value:{country,lang:record.lang as PledgeLang,src:normalizeSource(record.src),
     utmSource:normalizeUtm(record.utm_source),utmCampaign:normalizeUtm(record.utm_campaign),token:record.token,city:validCityId(record.city),
-    // Only present for an invite pledge, so every other parsed body keeps its shape.
-    ...(invite?{invite}:{})}};
+    // Only present when sent, so every other parsed body keeps its shape.
+    ...(invite?{invite}:{}),
+    ...(record.event!==undefined?{month:monthOf(record.event)}:{})}};
 }
 
 const encoder=new TextEncoder();
@@ -192,6 +200,20 @@ export async function hitRateLimit(db:D1Like,key:string,now:Date,limit=PLEDGE_RA
   return Number(row?.count||0)<=limit;
 }
 
+/**
+ * "Invite 3 families" (5 Dec, migration 0015): +1 for the invite code only (no IP, no time, no link to this pledge), outside
+ * the main batch like pledge_city. Nothing about the code is logged.
+ */
+async function recordInviteJoin(db:D1Like,value:unknown):Promise<void> {
+  const invite=inviteCode(value);
+  if(!invite)return;
+  try {
+    await db.prepare('INSERT INTO invite_joins (code, count) VALUES (?, 1) ON CONFLICT(code) DO UPDATE SET count = count + 1').bind(invite).run();
+  } catch {
+    console.error('Invite join not counted.');
+  }
+}
+
 export async function recordPledge(db:D1Like,input:Pick<PledgeInput,'country'|'lang'|'src'>&Partial<Pick<PledgeInput,'utmSource'|'utmCampaign'|'city'|'invite'>>,now:Date):Promise<void> {
   const day=now.toISOString().slice(0,10);
   const upsert='INSERT INTO pledge_counts (dimension, bucket, count) VALUES (?, ?, 1) ON CONFLICT(dimension, bucket) DO UPDATE SET count = count + 1';
@@ -218,16 +240,24 @@ export async function recordPledge(db:D1Like,input:Pick<PledgeInput,'country'|'l
       console.error('Pledge city not counted.');
     }
   }
-  // "Invite 3 families" (5 Dec, migration 0015): +1 for the invite code only (no IP, no time, no link to this pledge),
-  // outside the main batch like pledge_city. Nothing about the code is logged.
-  const invite=inviteCode(input.invite);
-  if(invite) {
-    try {
-      await db.prepare('INSERT INTO invite_joins (code, count) VALUES (?, 1) ON CONFLICT(code) DO UPDATE SET count = count + 1').bind(invite).run();
-    } catch {
-      console.error('Invite join not counted.');
-    }
-  }
+  await recordInviteJoin(db,input.invite);
+}
+
+/** One pledge for a monthly event (migration 0017), all counters in one batch. The invite join is the same as December's. */
+export async function recordMonthPledge(db:D1Like,month:string,input:Parameters<typeof recordPledge>[1],now:Date):Promise<void> {
+  const upsert='INSERT INTO event_pledge_counts (month, dimension, bucket, count) VALUES (?, ?, ?, 1) ON CONFLICT(month, dimension, bucket) DO UPDATE SET count = count + 1';
+  const city=validCityId(input.city);
+  await db.batch([
+    db.prepare(upsert).bind(month,'total','all'),
+    db.prepare(upsert).bind(month,'country',input.country),
+    db.prepare(upsert).bind(month,'lang',input.lang),
+    db.prepare(upsert).bind(month,'src',input.src),
+    ...(city?[db.prepare(upsert).bind(month,'city',city)]:[]),
+    db.prepare('INSERT INTO event_pledge_utm (month, day, utm_source, utm_campaign, country, count) VALUES (?, ?, ?, ?, ?, 1) ON CONFLICT(month, day, utm_source, utm_campaign, country) DO UPDATE SET count = count + 1')
+      .bind(month,now.toISOString().slice(0,10),normalizeUtm(input.utmSource),normalizeUtm(input.utmCampaign),input.country),
+    db.prepare('INSERT INTO event_pledge_updated (month, updated) VALUES (?, ?) ON CONFLICT(month) DO UPDATE SET updated = excluded.updated').bind(month,now.toISOString()),
+  ]);
+  await recordInviteJoin(db,input.invite);
 }
 
 /** Parses ?codes=a,b,c: 1..INVITES_MAX_CODES valid invite codes, else null. Duplicates keep their position. */
@@ -258,6 +288,15 @@ export async function readTotals(db:D1Like):Promise<PledgeTotals> {
   return {total:Number(total?.count||0),countries:Number(countries?.n||0),updated:meta?.updated||null};
 }
 
+export async function readMonthTotals(db:D1Like,month:string):Promise<PledgeTotals> {
+  const [total,countries,meta]=await Promise.all([
+    db.prepare("SELECT count FROM event_pledge_counts WHERE month = ? AND dimension = 'total'").bind(month).first<{count:number}>(),
+    db.prepare("SELECT COUNT(*) AS n FROM event_pledge_counts WHERE month = ? AND dimension = 'country' AND bucket <> 'none' AND count > 0").bind(month).first<{n:number}>(),
+    db.prepare('SELECT updated FROM event_pledge_updated WHERE month = ?').bind(month).first<{updated:string}>(),
+  ]);
+  return {total:Number(total?.count||0),countries:Number(countries?.n||0),updated:meta?.updated||null};
+}
+
 export interface PledgeMap {total:number;countryCount:number;countries:Array<{code:string}>;cities:Array<{id:string;n?:number}>;glow:string[]}
 /** Kerem 4 Dec: one participation light per country, only where at least this many real pledges exist (no number shown). */
 export const PLEDGE_GLOW_MIN=3;
@@ -273,13 +312,26 @@ export async function readMap(db:D1Like,opts:{cityCounts?:boolean}={}):Promise<P
     db.prepare('SELECT city_id, count FROM pledge_city WHERE count >= ? ORDER BY city_id').bind(CITY_MIN_PLEDGES).all<{city_id:string;count:number}>()
       .catch(()=>({results:[] as Array<{city_id:string;count:number}>})),
   ]);
+  return publicMap(Number(total?.count||0),results,cityRows.results,opts);
+}
+
+/** The same for one event month (migration 0017). */
+export async function readMonthMap(db:D1Like,month:string,opts:{cityCounts?:boolean}={}):Promise<PledgeMap> {
+  const {results}=await db.prepare("SELECT dimension, bucket, count FROM event_pledge_counts WHERE month = ? AND dimension IN ('total', 'country', 'city') AND count > 0 ORDER BY bucket")
+    .bind(month).all<{dimension:string;bucket:string;count:number}>();
+  const of=(dimension:string)=>results.filter((row)=>row.dimension===dimension);
+  return publicMap(Number(of('total')[0]?.count||0),of('country'),of('city').map((row)=>({city_id:row.bucket,count:row.count})),opts);
+}
+
+/** The public rules in one place: country codes without numbers, glow from PLEDGE_GLOW_MIN, cities from CITY_MIN_PLEDGES. */
+function publicMap(total:number,results:Array<{bucket:string;count:number}>,cityRows:Array<{city_id:string;count:number}>,opts:{cityCounts?:boolean}):PledgeMap {
   const known=results.filter((row)=>PLEDGE_COUNTRIES.has(String(row.bucket)));
   const countries=known.map((row)=>({code:String(row.bucket)}));
   // glow: codes only (never the per-country number), for countries with >= PLEDGE_GLOW_MIN pledges.
   const glow=known.filter((row)=>Number(row.count)>=PLEDGE_GLOW_MIN).map((row)=>String(row.bucket));
-  const cities=cityRows.results.filter((row)=>validCityId(row.city_id)===row.city_id&&Number(row.count)>=CITY_MIN_PLEDGES)
+  const cities=cityRows.filter((row)=>validCityId(row.city_id)===row.city_id&&Number(row.count)>=CITY_MIN_PLEDGES)
     .map((row)=>(opts.cityCounts?{id:row.city_id,n:Number(row.count)}:{id:row.city_id}));
-  return {total:Number(total?.count||0),countryCount:countries.length,countries,cities,glow};
+  return {total,countryCount:countries.length,countries,cities,glow};
 }
 
 /**
@@ -351,6 +403,12 @@ export async function handlePledgeApi(request:Request,env:PledgeEnv,deps:PledgeD
   const path=url.pathname.replace(/\/+$/,'');
   if(!['/api/pledge','/api/pledges','/api/pledges/map','/api/pledges/where','/api/pledge/country','/api/invites'].includes(path))return null;
   const now=deps.now?deps.now():new Date();
+  // ?event= on the two public reads: null = December 2026 (its own tables), else that event's month.
+  const eventParam=path==='/api/pledges'||path==='/api/pledges/map'?url.searchParams.get('event'):null;
+  if(eventParam!==null&&!isEventCode(eventParam))return json({error:'invalid_event'},400,{...PUBLIC_READ,'Cache-Control':'no-store'});
+  const readMonth=eventParam===null?null:monthOf(eventParam);
+  const monthField=readMonth===null?{}:{month:readMonth};
+  const own=readMonth!==null&&readMonth!==LEGACY_MONTH?readMonth:null;
 
   if(path==='/api/pledges') {
     if(request.method==='OPTIONS')return new Response(null,{status:204,headers:{...PUBLIC_READ,'Access-Control-Max-Age':'86400'}});
@@ -360,7 +418,7 @@ export async function handlePledgeApi(request:Request,env:PledgeEnv,deps:PledgeD
       // Load test 30 Nov: serve GETs from the Cloudflare edge cache for 30 s to keep D1 reads low at 18:00 peaks.
       const cache=request.method==='GET'?(globalThis as {caches?:{default?:Cache}}).caches?.default:undefined;
       if(cache){const hit=await cache.match(request);if(hit)return hit;}
-      const response=json(await readTotals(env.PLEDGES_DB),200,{...PUBLIC_READ,'Cache-Control':'public, max-age=30'});
+      const response=json({...(own?await readMonthTotals(env.PLEDGES_DB,own):await readTotals(env.PLEDGES_DB)),...monthField},200,{...PUBLIC_READ,'Cache-Control':'public, max-age=30'});
       if(cache)await cache.put(request,response.clone());
       return response;
     } catch(error) {
@@ -378,7 +436,7 @@ export async function handlePledgeApi(request:Request,env:PledgeEnv,deps:PledgeD
     try {
       const cache=request.method==='GET'?(globalThis as {caches?:{default?:Cache}}).caches?.default:undefined;
       if(cache){const hit=await cache.match(request);if(hit)return hit;}
-      const response=json(await readMap(env.PLEDGES_DB,{cityCounts:env.PLEDGE_CITY_COUNTS==='1'}),200,{...PUBLIC_READ,'Cache-Control':'public, max-age=30'});
+      const response=json({...(own?await readMonthMap(env.PLEDGES_DB,own,{cityCounts:env.PLEDGE_CITY_COUNTS==='1'}):await readMap(env.PLEDGES_DB,{cityCounts:env.PLEDGE_CITY_COUNTS==='1'})),...monthField},200,{...PUBLIC_READ,'Cache-Control':'public, max-age=30'});
       if(cache)await cache.put(request,response.clone());
       return response;
     } catch(error) {
@@ -441,15 +499,21 @@ export async function handlePledgeApi(request:Request,env:PledgeEnv,deps:PledgeD
   } catch {return json({error:'invalid_json'},400,cors);}
   const parsed=parsePledgeBody(body);
   if(!parsed.ok)return json({error:parsed.error},400,cors);
+  const month=parsed.value.month;
+  if(month!==undefined&&!monthOpen(month,now))return json({error:'event_closed'},409,cors);
+  const ownMonth=month!==undefined&&month!==LEGACY_MONTH?month:null;
 
   const address=request.headers.get('CF-Connecting-IP')||'unknown';
   try {
+    // Table first: a missing migration 0017 fails closed before a rate-limit try or a Turnstile call is spent.
+    if(ownMonth)await env.PLEDGES_DB.prepare('SELECT 1 FROM event_pledge_counts LIMIT 1').first();
     const key=await dailyNetworkKey(env.PLEDGE_HASH_SECRET,address,now);
     if(!await hitRateLimit(env.PLEDGES_DB,key,now))return json({error:'rate_limited'},429,{...cors,'Retry-After':'3600'});
     const check=await verifyTurnstile(parsed.value.token,env.TURNSTILE_SECRET_KEY,deps.fetcher);
     const expected=(env.TURNSTILE_EXPECTED_HOSTNAMES||'').split(',').map((host)=>host.trim()).filter(Boolean);
     if(!check.success||(expected.length&&!expected.includes(check.hostname||'')))return json({error:'verification_failed'},403,cors);
-    await recordPledge(env.PLEDGES_DB,parsed.value,now);
+    if(ownMonth)await recordMonthPledge(env.PLEDGES_DB,ownMonth,parsed.value,now);
+    else await recordPledge(env.PLEDGES_DB,parsed.value,now);
   } catch(error) {
     console.error('Pledge failed:',error instanceof Error?error.message:'unknown');
     return json({error:'unavailable'},503,cors);
@@ -457,8 +521,8 @@ export async function handlePledgeApi(request:Request,env:PledgeEnv,deps:PledgeD
   // Load test 30 Nov: once the pledge is recorded it is a success, even if reading the totals fails under load
   // (a 503 here made the site show "failed", the family retried and was counted twice).
   let totals:PledgeTotals|{total:null;countries:null;updated:null}={total:null,countries:null,updated:null};
-  try {totals=await readTotals(env.PLEDGES_DB);} catch(error) {
+  try {totals=ownMonth?await readMonthTotals(env.PLEDGES_DB,ownMonth):await readTotals(env.PLEDGES_DB);} catch(error) {
     console.error('Pledge totals unavailable after a recorded pledge:',error instanceof Error?error.message:'unknown');
   }
-  return json({ok:true,...totals},200,cors);
+  return json({ok:true,...totals,...(month!==undefined?{month}:{})},200,cors);
 }

@@ -27,16 +27,15 @@
  */
 import {PLEDGE_COUNTRIES,PLEDGE_LANGS,PUBLIC_READ,dailyNetworkKey,hitRateLimit,json,originAllowed,readBreakdown,readDaily,dailyCsv,readUtm,utmCsv,verifyTurnstile,type D1Like,type PledgeEnv} from './pledges';
 import {csvCell} from './lists';
+import {isEventCode} from './minute-month';
+
+export {EVENT_CODE_MAX,EVENT_CODE_PATTERN,isEventCode} from './minute-month';
 
 export const HOST_TYPES=['school','library','municipality','club','other'] as const;
 export const HOSTS_MIN_PUBLIC=10;
 export const HOST_RATE_LIMIT_PER_DAY=5;
 export const HOST_EMAIL_DELETE_AT=Date.parse('2027-01-31T00:00:00Z');
 const LIMITS={name:80,city:60,website:200,email:254};
-/** Monthly event codes (The World's Minute Day, Kerem 3 Dec): "<slug>-20YY-MM", at most EVENT_CODE_MAX characters. */
-export const EVENT_CODE_PATTERN=/^[a-z0-9]+(?:-[a-z0-9]+)*-20\d\d-(0[1-9]|1[0-2])$/;
-export const EVENT_CODE_MAX=48;
-export const isEventCode=(value:unknown):value is string=>typeof value==='string'&&value.length<=EVENT_CODE_MAX&&EVENT_CODE_PATTERN.test(value);
 /** The event every host registration was for before `event` existed: The Great Signal, 21 December 2026. */
 export const HOST_DEFAULT_EVENT='great-signal-2026-12';
 

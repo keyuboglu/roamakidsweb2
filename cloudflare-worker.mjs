@@ -1,6 +1,7 @@
 import worker from './.open-next/worker.js';
 import pg from 'pg';
 import {handlePledgeApi} from './lib/pledges.ts';
+import {closeFinishedMonths,handleResultsApi} from './lib/event-results.ts';
 import {handleHostsApi,purgeHostEmails} from './lib/hosts.ts';
 import {handleGrownupsApi,purgeGrownups} from './lib/grownups.ts';
 import {handleEventsApi,purgeEventsList} from './lib/events-list.ts';
@@ -47,6 +48,9 @@ const cloudflareWorker={
     if(legacyResponse)return legacyResponse;
     const pledgeResponse=await handlePledgeApi(request,env);
     if(pledgeResponse)return pledgeResponse;
+    // Archived results of finished monthly events (Kerem 23 Dec): GET /api/results, admin /api/admin/results.
+    const resultsResponse=await handleResultsApi(request,env);
+    if(resultsResponse)return resultsResponse;
     const hostsResponse=await handleHostsApi(request,env);
     if(hostsResponse)return hostsResponse;
     // "ROAMA for grown-ups" waitlist (roama.tech/grown-ups, Kerem 1 Dec): POST /api/grownups + admin /api/admin/grownups.
@@ -74,6 +78,8 @@ const cloudflareWorker={
   async scheduled(_controller,env,ctx) {
     if(env.PLEDGES_DB) {
       ctx.waitUntil(env.PLEDGES_DB.prepare('DELETE FROM pledge_rate WHERE expires_at <= ?').bind(Date.now()).run());
+      // The first run after the last 6 PM on Earth (the 23rd): write the finished event's result once. Until migration 0017 is applied this only logs.
+      ctx.waitUntil(closeFinishedMonths(env.PLEDGES_DB,new Date()).catch((error)=>console.error('Event results not written:',error instanceof Error?error.message:'unknown')));
       // Host contact emails are deleted on 31 January 2027 (Kerem, 30 Nov 2026).
       ctx.waitUntil(purgeHostEmails(env.PLEDGES_DB,new Date()));
       // Grown-ups waitlist: whole list deleted from the retention date on (proposal: after 31 Dec 2027).
